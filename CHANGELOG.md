@@ -1,6 +1,7 @@
 # Changelog
 
 ## 1.9.0 (in progress)
+- **Roll initiative from the map groups the same creatures automatically.** Select a whole map and press Roll initiative: every creature with two or more tokens fights as one group (one row, shared HP pool), so the tracker stays short. Groups you marked stay as marked; player characters and tokens without a statblock note are never grouped. Settings → Atlas VTT → *Group the same creatures automatically*.
 - **Glow around the tokens by who they are** (experimental, GM window): a soft band of colour around every fighter's token on the Atlas map: heroes blue, enemies red, allies green, NPCs yellow. Settings → Atlas VTT.
 - **Turn ring on the players' window** (experimental): on a hero's turn only, never on enemies, allies or NPCs. Settings → Atlas VTT.
 - The turn ring sits inside the map, so Atlas's own cards (Ctrl+hover statblock, menus) appear over it.

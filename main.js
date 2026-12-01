@@ -82,6 +82,7 @@ const DEFAULT_SETTINGS = {
   atlasFollowTurn: true, // center the open Atlas map on whose turn it is
   atlasTracker: false, // also fill Atlas's own initiative tracker
   askFriendlyFire: true, // several fighters hit on the map at once, some on the caster's side: ask
+  atlasAutoGroup: true, // Roll initiative from map tokens: same creatures (not in a marked group) fight as one group
   atlasTurnRing: true, // ring around whose turn it is (all of a group's tokens) on the map
   atlasFactionGlow: false, // experimental, GM window only: soft glow around every fighter (heroes blue, enemies red, allies green, NPCs yellow)
   atlasPlayerRing: false, // experimental: the turn ring on the players' window, on a hero's turn only
@@ -4951,6 +4952,7 @@ class AtlasLink {
       if (!fresh.length) { new Notice("Those tokens are already in the fight."); return false; }
       const spec = this.specFromTokens(toJson(fresh), "");
       this.applyMarkedGroups(view, spec, fresh);
+      this.autoGroupSpec(spec);
       const FT = this.plugin.settings.atlasFightTokens || (this.plugin.settings.atlasFightTokens = {});
       const fk = this.fightKey(session);
       if (Array.isArray(FT[fk])) { FT[fk] = [...new Set([...FT[fk], ...fresh])]; this.plugin.saveSettings(); }
@@ -4963,6 +4965,7 @@ class AtlasLink {
     const mapName = String(st.mapPath || "").split("/").pop().replace(/\.[a-z0-9]+$/i, "");
     const spec = this.specFromTokens(toJson(ids), mapName ? `Fight - ${mapName}` : "Atlas fight");
     this.applyMarkedGroups(view, spec, ids);
+    this.autoGroupSpec(spec);
     if (!spec.players.length && !spec.creatures.length) return false;
     this.pendingFight = { view, ids: ids.slice(), at: Date.now() };
     await this.plugin.startEncounter(spec, "");
@@ -5379,6 +5382,19 @@ class AtlasLink {
     }
     spec.creatures = spec.creatures.filter((c) => c.count > 0);
     for (const c of spec.creatures) delete c.marked;
+    return spec;
+  }
+
+  /** A fight from tokens picked on the map: every creature with two or more tokens that aren't in a
+   *  marked group fights as one group (one row), so a whole map makes the shortest tracker. Player
+   *  characters are never grouped; marked groups stay as they were marked. */
+  autoGroupSpec(spec) {
+    if (!this.plugin.settings.atlasAutoGroup) return spec;
+    for (const c of spec.creatures) {
+      const marked = typeof c.group === "number" && c.group > 1;
+      // (a token with no statblock note has no HP to share: those stay one by one)
+      if (!marked && (c.count || 1) >= 2 && c.isLink !== false) c.group = c.count;
+    }
     return spec;
   }
 
@@ -5959,6 +5975,7 @@ class InitiativeSettingTab extends PluginSettingTab {
     });
     toggle("Live-sync with open Atlas maps", "While a fight runs: initiative order, current turn, round, HP and conditions go onto the matching map tokens, and HP / conditions changed on the map come back (to character sheets too). Uses Atlas internals - if an Atlas update changes them, turn this off.", "atlasSync");
     toggle("Use Atlas's initiative tracker too", "Off (default): the fight runs in Roll for Initiative only, and Atlas's own tracker is left alone; HP and conditions still sync to the tokens. Start a fight by selecting tokens on the map and pressing Roll initiative on the bar. On: the order, turn and round are also written into Atlas's tracker.", "atlasTracker");
+    toggle("Group the same creatures automatically", "Roll initiative from tokens selected on the map: every creature with two or more tokens fights as one group (one row with a shared HP pool), so even a whole map makes a short tracker. Groups you marked on the map stay as marked; player characters are never grouped. Off: unmarked tokens fight one by one.", "atlasAutoGroup");
     toggle("Ask when area damage hits your own side", "When several fighters lose HP on the map at once (for example a Fireball applied by Combat+ for Atlas VTT) and some of them are on the side of whoever's turn it is, or neutral NPCs, a window asks which of them really take it. The ones you untick get their HP back.", "askFriendlyFire");
     toggle("Mark whose turn it is", "A glowing ring around the token whose turn it is on the open Atlas map; on a group's turn, around every standing token of the group. It stays for the whole turn, and the tokens can still be selected and moved one by one.", "atlasTurnRing");
     toggle("Glow around the tokens by who they are (experimental)", "While a fight runs, a thin soft band of colour around every fighter's token: heroes blue, enemies red, allies green, NPCs yellow. For now it only shows on your own map window, not on the players' view, so it is off by default.", "atlasFactionGlow");
