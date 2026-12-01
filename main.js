@@ -82,6 +82,8 @@ const DEFAULT_SETTINGS = {
   atlasFollowTurn: true, // center the open Atlas map on whose turn it is
   atlasTracker: false, // also fill Atlas's own initiative tracker
   atlasTurnRing: true, // ring around whose turn it is (all of a group's tokens) on the map
+  atlasFactionGlow: false, // experimental, GM window only: soft glow around every fighter (heroes blue, enemies red, allies green, NPCs yellow)
+  atlasPlayerRing: false, // experimental: the turn ring on the players' window, on a hero's turn only
   atlasFolder: "atlas-vtt",
   combatNote: "Roll Initiative.md",
   openCombatNote: true,
@@ -1875,8 +1877,11 @@ class Session {
   }
 
   /** amount > 0 damages, < 0 heals */
-  async changeHp(c, amount, mode = amount >= 0 ? "damage" : "heal") {
+  async changeHp(c, amount, mode = amount >= 0 ? "damage" : "heal", focusId) {
     if (this.isGroup(c) && mode !== "temp" && !(this.plugin.sys.id === "cpred" && (mode === "body" || mode === "head" || mode === "direct"))) {
+      // damage dealt to one token of a group: remember which, so that token (not a random
+      // one) is the one that loses the HP when the pool is spread over the tokens again
+      if (focusId && mode === "damage") (this.plugin.hitFocus || (this.plugin.hitFocus = new Map())).set(c.name, { id: focusId, at: Date.now() });
       if (mode === "max") return this.groupSetEach(c, Math.abs(amount));
       if (mode === "damage" && this.plugin.sys.id === "cpred") return this.cpHit(c, Math.abs(amount), "body");
       return this.groupHit(c, Math.abs(amount), mode === "heal" ? "heal" : "damage");
@@ -4162,13 +4167,15 @@ class DamageTargetModal extends Modal {
     this.amount = req.amount;
     this.multi = false;
     this.picked = new Set();
+    this.tokenOf = new Map(); // fighter -> the map token the GM clicked
   }
   onOpen() {
     this.modalEl.addClass("ri-dmg-modal");
     // An open Atlas map: clicking a fighter's token picks it, so the window
     // lets clicks through to the map and moves to the side.
     const atlas = this.plugin.atlas;
-    this.unwatch = atlas && atlas.watchSelection ? atlas.watchSelection(this.req.session, (c) => {
+    this.unwatch = atlas && atlas.watchSelection ? atlas.watchSelection(this.req.session, (c, tokenId) => {
+      if (tokenId) this.tokenOf.set(c, tokenId);
       if (this.multi) {
         if (this.picked.has(c)) this.picked.delete(c); else this.picked.add(c);
         this.draw();
@@ -4263,7 +4270,7 @@ class DamageTargetModal extends Modal {
     const amount = this.amount;
     this.close();
     if (!amount || !targets.length) return;
-    for (const c of targets) await req.session.changeHp(c, amount, req.heal ? "heal" : "damage");
+    for (const c of targets) await req.session.changeHp(c, amount, req.heal ? "heal" : "damage", this.tokenOf.get(c));
     const names = targets.map((c) => c.name).join(", ");
     new Notice(`${names}: ${req.heal ? "+" : "−"}${amount} HP${req.damageType && !req.heal ? ` (${req.damageType})` : ""}`);
   }
@@ -4380,14 +4387,16 @@ function atlasEncounterToSpec(json, { sheets, fileFor, isSheetFile, linkFor }) {
 /** Spread a group's HP over its map tokens, changing as little as possible:
  *  damage finishes off the most hurt token first, healing tops up the hurt
  *  ones first, then brings fallen ones back. `cur` = the tokens' HP now. */
-function spreadGroupHp(cur, target, each) {
+function spreadGroupHp(cur, target, each, prefer = -1) {
   const out = cur.map((h) => Math.max(0, Math.min(each, Number.isFinite(h) ? h : each)));
   target = Math.max(0, Math.min(each * out.length, Math.round(target)));
   let diff = target - out.reduce((a, b) => a + b, 0);
   while (diff < 0) {
-    // the most hurt token still standing (the last one when they're even)
+    // the token the GM picked takes the damage first (while it still stands);
+    // otherwise the most hurt token still standing (the last one when they're even)
     let k = -1;
-    out.forEach((h, i) => { if (h > 0 && (k < 0 || h <= out[k])) k = i; });
+    if (prefer >= 0 && prefer < out.length && out[prefer] > 0) k = prefer;
+    else out.forEach((h, i) => { if (h > 0 && (k < 0 || h <= out[k])) k = i; });
     if (k < 0) break;
     const take = Math.min(out[k], -diff);
     out[k] -= take;
@@ -4404,6 +4413,9 @@ function spreadGroupHp(cur, target, each) {
   }
   return out;
 }
+
+// the soft halo under each fighter's token on the GM's map
+const FACTION_COLORS = { pc: "#3b82f6", enemy: "#ef4444", ally: "#22c55e", neutral: "#eab308" };
 
 class AtlasLink {
   constructor(plugin) {
@@ -4548,8 +4560,214 @@ class AtlasLink {
     r.ids = list;
   }
   clearTurnRings() {
-    if (!this.rings) return;
-    for (const [v] of [...this.rings]) this.setTurnRing(v, null);
+    if (this.rings) for (const [v] of [...this.rings]) this.setTurnRing(v, null);
+    if (this.layers) for (const [name, m] of [...this.layers]) for (const [v] of [...m]) this.setLayer(name, v, null);
+  }
+  /** Extra mark layers over a map (same overlay machinery as the turn ring):
+   *  "glow" = a soft faction-coloured halo around every fighter's token (GM window),
+   *  "player" = the turn ring on the players' window. `opts`: cls, boxCls, colors
+   *  (tokenId -> colour), src (view to read the tokens from), pad, mul. */
+  setLayer(name, view, ids, opts) {
+    if (!this.layers) this.layers = new Map();
+    let m = this.layers.get(name);
+    if (!m) { m = new Map(); this.layers.set(name, m); }
+    let r = m.get(view);
+    const list = (ids || []).filter(Boolean);
+    if (!list.length) {
+      if (r) { r.stop = true; if (r.box) r.box.remove(); m.delete(view); }
+      return;
+    }
+    const key = `${list.join()}|${opts && opts.colors ? [...opts.colors.values()].join() : ""}`;
+    if (r && r.key === key) return;
+    if (!r) {
+      r = { ids: list, marks: new Map(), box: null, stop: false, opts, key };
+      m.set(view, r);
+      this.ringLoop(view, r);
+    }
+    r.ids = list; r.opts = opts; r.key = key;
+  }
+  /** The players' window(s): Atlas's player view mirrors the GM's map as a "remote view". */
+  playerViews() {
+    const out = [];
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      const v = leaf.view;
+      const store = v && v.atlasStore;
+      if (!store || typeof store.getState !== "function") return;
+      try { if (store.getState().remoteView != null) out.push(v); } catch (e) { /* not ready */ }
+    });
+    return out;
+  }
+  /** A report on what Atlas's windows look like to this plugin (views, store, canvas, viewport, the DOM
+   *  around the canvas, floating cards) - copied to the clipboard, to paste to the developer. */
+  async diagnose() {
+    new Notice("Atlas diagnostics: open the player view and Ctrl+hover a token so its statblock shows. The report is made in 6 seconds.", 6000);
+    await new Promise((res) => setTimeout(res, 6000));
+    const L = [];
+    const short = (x) => {
+      try {
+        if (x === null) return "null";
+        const t = typeof x;
+        if (t !== "object" && t !== "function") return `${t}:${String(x).slice(0, 40)}`;
+        if (Array.isArray(x)) return `array(${x.length})`;
+        return `${t}{${Object.keys(x).slice(0, 14).join(",")}}`;
+      } catch (e) { return "?"; }
+    };
+    L.push(`Roll for Initiative ${this.plugin.manifest.version} - Atlas diagnostics`, `Atlas installed: ${!!this.installed}`);
+    const docs = new Set();
+    let n = 0;
+    try {
+      this.app.workspace.iterateAllLeaves((leaf) => {
+        const v = leaf.view;
+        if (!v) return;
+        let vt = "";
+        try { vt = v.getViewType(); } catch (e) { vt = ""; }
+        const store = v.atlasStore;
+        if (!store && !/atlas/i.test(vt)) return;
+        n++;
+        const doc = (v.containerEl && v.containerEl.ownerDocument) || document;
+        docs.add(doc);
+        const win = doc.defaultView || window;
+        L.push("", `## leaf ${n}: viewType=${vt} popout=${doc !== document} title=${(v.getDisplayText && v.getDisplayText()) || ""}`);
+        L.push(`view keys: ${Object.keys(v).slice(0, 40).join(",")}`);
+        if (store && typeof store.getState === "function") {
+          let st = {};
+          try { st = store.getState(); } catch (e) { st = {}; }
+          L.push(`remoteView: ${short(st.remoteView)}`);
+          L.push(`state keys: ${Object.keys(st).slice(0, 60).map((k) => `${k}=${short(st[k])}`).join(" | ")}`);
+          const toks = (st.objects && st.objects.tokens) || {};
+          const ids = Object.keys(toks);
+          L.push(`tokens: ${ids.length}${ids.length ? `; first token keys: ${Object.keys(toks[ids[0]]).join(",")}` : ""}`);
+          try {
+            const brief = (v) => {
+              try {
+                const t = typeof v;
+                if (v === null || t === "undefined") return String(v);
+                if (t === "object") return Array.isArray(v) ? `array(${v.length})` : `{${Object.keys(v).slice(0, 8).join(",")}}`;
+                return String(v).slice(0, 40);
+              } catch (e) { return "?"; }
+            };
+            L.push(`tokenSettings: ${JSON.stringify(st.tokenSettings || {}).slice(0, 300)}`);
+            const union = new Set();
+            const watch = /ring|colou?r|aura|glow|tint|border|team|faction|dispos|kind|difficulty|layer|status|condition/i;
+            const vals = new Map();
+            const perKind = new Map();
+            for (const id of ids) {
+              const tk = toks[id];
+              for (const k of Object.keys(tk)) {
+                union.add(k);
+                if (watch.test(k)) {
+                  const m = vals.get(k) || new Map();
+                  const key = brief(tk[k]);
+                  m.set(key, (m.get(key) || 0) + 1);
+                  vals.set(k, m);
+                }
+              }
+              const kind = String(tk.kind);
+              if (!perKind.has(kind)) perKind.set(kind, tk);
+            }
+            L.push(`all token keys seen: ${[...union].join(",")}`);
+            for (const [k, m] of vals) L.push(`  ${k}: ${[...m].slice(0, 10).map(([v, n]) => `${v} x${n}`).join("; ")}`);
+            for (const [kind, tk] of perKind) L.push(`  sample token of kind ${kind}: ${Object.keys(tk).filter((k) => k !== "imagePath" && k !== "resources").map((k) => `${k}=${brief(tk[k])}`).join(" | ")}`);
+            L.push(`updateToken source: ${String(st.updateToken).replace(/\s+/g, " ").slice(0, 700)}`);
+            L.push(`addToken source: ${String(st.addToken).replace(/\s+/g, " ").slice(0, 500)}`);
+            const init = st.initiative || {};
+            L.push(`initiative: keys=${Object.keys(init).join(",")} isActive=${init.isActive} config=${brief(init.config)}${init.entries && init.entries[0] ? ` first entry keys=${Object.keys(init.entries[0]).join(",")}` : ""}`);
+          } catch (e) { L.push(`token survey error: ${e && e.message ? e.message : e}`); }
+        } else L.push("no atlasStore on this view");
+        let canvas = null, vp = null;
+        try { canvas = this.ringCanvas(v); } catch (e) { canvas = null; }
+        try { vp = this.ringViewport(v); } catch (e) { vp = null; }
+        L.push(`canvas found: ${!!canvas}${canvas ? ` ${canvas.clientWidth}x${canvas.clientHeight} offsetParent=${canvas.offsetParent ? `${canvas.offsetParent.tagName}.${String(canvas.offsetParent.className).slice(0, 50)}` : "none"}` : ""}`);
+        L.push(`viewport found: ${!!vp}${vp ? ` keys=${Object.keys(vp).slice(0, 20).join(",")} toScreen=${typeof vp.toScreen} scale=${short(vp.scale)} screenWidth=${vp.screenWidth}` : ""}`);
+        try {
+          const svc = v.serviceManager;
+          L.push(`serviceManager: ${svc ? Object.keys(svc).slice(0, 20).join(",") : "none"}`);
+          L.push(`renderer service: ${svc && svc.getRendererService ? short(svc.getRendererService()) : "none"}`);
+          const protoNames = (o) => {
+            const out = new Set();
+            let q = o, d = 0;
+            while (q && q !== Object.prototype && d < 3) { for (const k of Object.getOwnPropertyNames(q)) out.add(k); q = Object.getPrototypeOf(q); d++; }
+            return [...out];
+          };
+          const rx = /ring|aura|glow|tint|border|token|highlight|overlay/i;
+          for (const key of ["rendererService", "layerGraph", "uiOverlay", "mapService"]) {
+            let o = null;
+            try { o = svc && svc[key]; } catch (e) { o = null; }
+            if (o) L.push(`${key} members about tokens/rings: ${protoNames(o).filter((k) => rx.test(k)).slice(0, 40).join(",")}`);
+          }
+        } catch (e) { L.push("serviceManager error"); }
+        if (canvas) {
+          let el = canvas, depth = 0;
+          while (el && el.parentElement && depth < 7) {
+            const cs = win.getComputedStyle(el);
+            L.push(`  ${"  ".repeat(depth)}${el.tagName}.${String(el.className).slice(0, 60)} pos=${cs.position} z=${cs.zIndex}`);
+            const p = el.parentElement;
+            for (const sib of [...p.children].slice(0, 12)) {
+              if (sib === el) continue;
+              const sc = win.getComputedStyle(sib);
+              if (sc.position !== "static") {
+                const b = sib.getBoundingClientRect();
+                L.push(`  ${"  ".repeat(depth)}  sibling ${sib.tagName}.${String(sib.className).slice(0, 60)} pos=${sc.position} z=${sc.zIndex} ${Math.round(b.width)}x${Math.round(b.height)}`);
+              }
+            }
+            el = p;
+            depth++;
+          }
+        }
+      });
+      let w = 0;
+      for (const doc of docs) {
+        w++;
+        const win = doc.defaultView || window;
+        const seen = [];
+        for (const el of doc.body.querySelectorAll("*")) {
+          const cs = win.getComputedStyle(el);
+          if ((cs.position === "absolute" || cs.position === "fixed") && cs.zIndex !== "auto" && Number(cs.zIndex) >= 1) {
+            const b = el.getBoundingClientRect();
+            if (b.width > 120 && b.height > 80 && b.width < 700) seen.push(`${el.tagName}.${String(el.className).slice(0, 70)} z=${cs.zIndex} ${Math.round(b.width)}x${Math.round(b.height)} @${Math.round(b.left)},${Math.round(b.top)} text="${(el.textContent || "").trim().slice(0, 30)}"`);
+          }
+          if (seen.length > 40) break;
+        }
+        L.push("", `## floating elements with a z-index, window ${w} (${seen.length})`, ...seen.map((x) => `  ${x}`));
+      }
+    } catch (e) { L.push(`diagnostics error: ${e && e.message ? e.message : e}`); }
+    if (!n) L.push("No Atlas views found.");
+    const text = L.join("\n");
+    // Saved to a note in the vault root and opened, so it can be read and sent as a file; also copied.
+    let saved = false;
+    try {
+      const path = "Atlas diagnostics.md";
+      const body = "```\n" + text + "\n```\n";
+      let f = this.app.vault.getAbstractFileByPath(path);
+      if (f instanceof TFile) await this.app.vault.modify(f, body); else f = await this.app.vault.create(path, body);
+      await this.app.workspace.getLeaf(true).openFile(f);
+      saved = true;
+    } catch (e) { /* fall back to the clipboard */ }
+    let copied = false;
+    try { await navigator.clipboard.writeText(text); copied = true; } catch (e) { /* no clipboard access */ }
+    new Notice(saved ? `Atlas diagnostics saved to the note "Atlas diagnostics" (in the vault's top folder)${copied ? " and copied" : ""}.` : copied ? "Atlas diagnostics copied. Paste it into the chat." : "Couldn't save or copy the report; it's in the developer console.", 8000);
+    console.log(text);
+    return text;
+  }
+  /** Glow under each fighter (by who they are) on the GM's map; the turn ring on the players' window
+   *  only when it's a hero's turn - never on enemies, allies or NPCs, so nothing is given away. */
+  updateMarkLayers(view, session, enc, tokensOf, cur) {
+    if (this.plugin.settings.atlasFactionGlow) {
+      const colors = new Map();
+      const ids = [];
+      for (const c of enc.combatants) {
+        if (c.off) continue;
+        const col = FACTION_COLORS[session.disp(c)] || FACTION_COLORS.neutral;
+        for (const id of tokensOf(c)) { colors.set(id, col); ids.push(id); }
+      }
+      this.setLayer("glow", view, ids, { cls: "ri-faction-glow", boxCls: "ri-faction-glows", colors, mul: 1.2, pad: 0 });
+    } else this.setLayer("glow", view, null);
+    const heroTurn = !!cur && session.disp(cur) === "pc" && this.plugin.settings.atlasPlayerRing;
+    for (const pv of this.playerViews()) this.setLayer("player", pv, heroTurn ? tokensOf(cur) : null, { src: view });
+  }
+  clearMarkLayers(view) {
+    this.setLayer("glow", view, null);
+    for (const pv of this.playerViews()) this.setLayer("player", pv, null);
   }
   ringCanvas(view) {
     try {
@@ -4582,14 +4800,40 @@ class AtlasLink {
     const shown = !!(canvas && vp && rect && rect.width > 0 && rect.height > 0 && canvas.offsetParent !== null);
     if (!shown) { if (r.box) r.box.style.display = "none"; return; }
     if (!r.box) {
-      r.box = doc.body.createDiv ? doc.body.createDiv({ cls: "ri-turn-rings" }) : doc.body.appendChild(doc.createElement("div"));
-      r.box.className = "ri-turn-rings";
+      r.box = doc.createElement("div");
+      r.box.className = (r.opts && r.opts.boxCls) || "ri-turn-rings";
     }
     const box = r.box;
+    // Sit in the map's own container, right after the canvas: Atlas's own cards (the Ctrl+hover
+    // statblock, menus) come later and paint over the marks. If the canvas has no positioned
+    // container, fall back to the window's body (fixed, over everything) as before.
+    let host = null;
+    try {
+      const op = canvas.offsetParent;
+      host = op && op !== doc.body && op !== doc.documentElement ? op : null;
+    } catch (e) { host = null; }
+    if (host) {
+      if (box.parentElement !== host) {
+        let anchor = canvas;
+        while (anchor.parentElement && anchor.parentElement !== host) anchor = anchor.parentElement;
+        host.insertBefore(box, anchor.nextSibling);
+      }
+      const hr = host.getBoundingClientRect();
+      box.style.position = "absolute";
+      box.style.zIndex = "0";
+      box.style.left = `${rect.left - hr.left - host.clientLeft + host.scrollLeft}px`;
+      box.style.top = `${rect.top - hr.top - host.clientTop + host.scrollTop}px`;
+    } else {
+      if (box.parentElement !== doc.body) doc.body.appendChild(box);
+      box.style.position = "fixed";
+      box.style.zIndex = "";
+      box.style.left = `${rect.left}px`; box.style.top = `${rect.top}px`;
+    }
     box.style.display = "";
-    box.style.left = `${rect.left}px`; box.style.top = `${rect.top}px`;
     box.style.width = `${rect.width}px`; box.style.height = `${rect.height}px`;
-    const st = view.atlasStore.getState();
+    // `o.src`: read the tokens from another view (the players' window mirrors the GM's map)
+    const o = r.opts || {};
+    const st = ((o.src || view).atlasStore || view.atlasStore).getState();
     const toks = (st.objects && st.objects.tokens) || {};
     const grid = (st.grid && st.grid.size) || 70;
     const scale = (vp.scale && vp.scale.x) || 1;
@@ -4601,9 +4845,10 @@ class AtlasLink {
       const hp = ((t.resources || {}).hp || {}).current;
       if (hp !== undefined && hp <= 0) continue; // fallen: no ring
       const p = vp.toScreen ? vp.toScreen(t.x, t.y) : { x: (t.x - vp.left) * scale, y: (t.y - vp.top) * scale };
-      const d = Math.max(16, (Number(t.size) || 1) * grid * scale * cw) + 10;
+      const d = (Math.max(16, (Number(t.size) || 1) * grid * scale * cw) + (o.pad === undefined ? 10 : o.pad)) * (o.mul || 1);
       let m = r.marks.get(id);
-      if (!m) { m = box.createDiv ? box.createDiv({ cls: "ri-turn-ring" }) : box.appendChild(doc.createElement("div")); m.className = "ri-turn-ring"; r.marks.set(id, m); }
+      if (!m) { m = box.createDiv ? box.createDiv({ cls: o.cls || "ri-turn-ring" }) : box.appendChild(doc.createElement("div")); m.className = o.cls || "ri-turn-ring"; r.marks.set(id, m); }
+      if (o.colors) m.style.setProperty("--ri-mark", o.colors.get(id) || "transparent");
       m.style.width = m.style.height = `${Math.round(d)}px`;
       m.style.left = `${Math.round(p.x * cw - d / 2)}px`;
       m.style.top = `${Math.round(p.y * cw - d / 2)}px`;
@@ -4635,14 +4880,24 @@ class AtlasLink {
     const selNow = () => { try { return (view.atlasStore.getState().selectedIds || []).join(","); } catch (e) { return ""; } };
     const logTop = () => { try { const l = view.atlasStore.getState().diceLog || []; return l.length ? l[0].id : null; } catch (e) { return null; } };
     let lastRoll = logTop();
+    // Atlas saves a map's dice log and loads it back when the map opens (or another map is
+    // loaded into the view). Those are old rolls, not new ones - so rolls are only looked at
+    // while a map is fully loaded, and whatever a load brings in counts as already seen.
+    const mapReady = () => { try { const st = view.atlasStore.getState(); return st.mapLoaded !== false && st.isMapLoading !== true; } catch (e) { return true; } };
+    let ready = mapReady();
     rec.unsub = view.atlasStore.subscribe(() => {
       // a roll in Atlas (its statblocks / character cards): ask who takes the damage
-      const top = logTop();
+      if (!mapReady()) ready = false;
+      else if (!ready) { ready = true; lastRoll = logTop(); }
+      const top = ready ? logTop() : null;
       if (top && top !== lastRoll) {
         const log = view.atlasStore.getState().diceLog || [];
         const fresh = [];
         for (const e of log) { if (e.id === lastRoll) break; fresh.push(e); }
+        const wasEmpty = lastRoll === null;
         lastRoll = top;
+        // a real roll adds one entry at a time; a pile arriving at once is a log being loaded
+        if (fresh.length > 3 || (wasEmpty && fresh.length > 1)) fresh.length = 0;
         for (const e of fresh.reverse()) this.onAtlasRoll(e).catch((err) => console.warn("Roll for Initiative: Atlas roll", err));
       }
       const sel = selNow();
@@ -4842,7 +5097,7 @@ class AtlasLink {
         if (this.autoSelecting) return;
         if (now.length !== 1 || (was.length === 1 && was[0] === now[0])) return;
         const c = this.combatantOfToken(view, session, now[0]);
-        if (c) onPick(c);
+        if (c) onPick(c, now[0]);
       }));
     }
     if (!subs.length) return null;
@@ -4978,7 +5233,14 @@ class AtlasLink {
     if (!cached || !names.length) return false;
     const session = (await this.plugin.findSession({ sourcePath: cached.sourcePath, id: cached.enc.id || "" })) || cached;
     const targets = names.map((n) => session.enc.combatants.find((c) => c.name === n)).filter(Boolean);
-    for (const c of targets) await session.changeHp(c, amount, heal ? "heal" : "damage");
+    // which selected token belongs to which fighter (a group takes the hit on that token)
+    const tokenOf = new Map();
+    for (const id of view.atlasStore.getState().selectedIds || []) {
+      let f = null;
+      try { f = this.combatantOfToken(view, cached, id); } catch (e) { f = null; }
+      if (f && !tokenOf.has(f.name)) tokenOf.set(f.name, id);
+    }
+    for (const c of targets) await session.changeHp(c, amount, heal ? "heal" : "damage", tokenOf.get(c.name));
     if (targets.length) new Notice(`${targets.map((c) => c.name).join(", ")}: ${heal ? "+" : "−"}${amount} HP`);
     return targets.length > 0;
   }
@@ -5267,7 +5529,12 @@ class AtlasLink {
         const s = session.stat(c);
         const res = tok.resources || {};
         const hp = res.hp || {};
-        if (s.hp !== undefined && (hp.current !== s.hp || (s.maxHp !== undefined && hp.max !== s.maxHp))) {
+        // HP the GM just changed on the map and the plugin hasn't read yet: leave it be (it gets
+        // taken over a moment later) - writing the tracker's number over it would undo the edit
+        const seenHp = this.pushed.get(id);
+        const mapEdited = !!seenHp && hp.current !== undefined && hp.current !== seenHp.hp;
+        if (mapEdited) this.editPending = true;
+        else if (s.hp !== undefined && (hp.current !== s.hp || (s.maxHp !== undefined && hp.max !== s.maxHp))) {
           S().updateToken(id, { resources: { ...res, hp: { ...hp, current: s.hp, max: s.maxHp ?? hp.max ?? s.hp } } });
         }
         const want = new Set();
@@ -5290,7 +5557,11 @@ class AtlasLink {
           else if (!lvl && on && typeof S().setTokensCondition === "function") S().setTokensCondition([id], exhId, false);
         }
         const after = S().objects.tokens[id];
-        this.pushed.set(id, { hp: ((after.resources || {}).hp || {}).current, max: ((after.resources || {}).hp || {}).max, conds: new Set(after.conditions || []) });
+        this.pushed.set(id, {
+          hp: mapEdited ? seenHp.hp : ((after.resources || {}).hp || {}).current,
+          max: mapEdited ? seenHp.max : ((after.resources || {}).hp || {}).max,
+          conds: new Set(after.conditions || []),
+        });
       }
       // groups: the pool spread over the group's tokens, conditions on each
       for (const c of session.enc.combatants) {
@@ -5304,28 +5575,35 @@ class AtlasLink {
         // fewer tokens than members: the members off the map fall first, so
         // the tokens are the last ones standing
         const visible = Math.max(0, Math.min(each * list.length, s.hp));
-        const want = spreadGroupHp(toks.map((t) => (((t.resources || {}).hp || {}).current)), visible, each);
+        // a token of this group edited on the map and not read yet: don't spread the pool over it
+        const mapEdited = list.some((tid, i) => { const seen = this.pushed.get(tid); const cur = (((toks[i].resources || {}).hp || {}).current); return !!seen && cur !== undefined && cur !== seen.hp; });
+        if (mapEdited) this.editPending = true;
+        // the token the GM just hit (if any) is the one that takes the damage
+        const focus = this.plugin.hitFocus && this.plugin.hitFocus.get(c.name);
+        const pref = focus && Date.now() - focus.at < 5000 ? list.indexOf(focus.id) : -1;
+        const want = mapEdited ? null : spreadGroupHp(toks.map((t) => (((t.resources || {}).hp || {}).current)), visible, each, pref);
+        if (!mapEdited && focus && (pref >= 0 || Date.now() - focus.at >= 5000)) this.plugin.hitFocus.delete(c.name);
         const wantConds = new Set();
         for (const cond of s.conditions || []) { const cid = ids.get(String(cond.name).toLowerCase()); if (cid) wantConds.add(cid); }
         list.forEach((id, i) => {
           const tok = S().objects.tokens[id];
           const res = tok.resources || {};
           const hp = res.hp || {};
-          if (hp.current !== want[i] || hp.max !== each) S().updateToken(id, { resources: { ...res, hp: { ...hp, current: want[i], max: each } } });
+          if (want && (hp.current !== want[i] || hp.max !== each)) S().updateToken(id, { resources: { ...res, hp: { ...hp, current: want[i], max: each } } });
           const have = new Set(tok.conditions || []);
           if (typeof S().setTokensCondition === "function") {
             for (const cid of wantConds) if (!have.has(cid)) S().setTokensCondition([id], cid, true);
             for (const cid of have) if ([...ids.values()].includes(cid) && !wantConds.has(cid)) S().setTokensCondition([id], cid, false);
           }
           const after = S().objects.tokens[id];
-          this.pushed.set(id, { hp: ((after.resources || {}).hp || {}).current, max: each, conds: new Set(after.conditions || []), group: c.name });
+          this.pushed.set(id, { hp: want ? ((after.resources || {}).hp || {}).current : (this.pushed.get(id) || {}).hp, max: each, conds: new Set(after.conditions || []), group: c.name });
         });
       }
       // initiative order / turn / round
       const enc = session.enc;
       const ini = S().initiative;
       if (!ini || !Array.isArray(ini.entries)) return;
-      if (!session.isRunning()) this.setTurnRing(view, null);
+      if (!session.isRunning()) { this.setTurnRing(view, null); this.clearMarkLayers(view); }
       if (session.isRunning()) {
         const tokensOf = (c) => (map.has(c.name) ? [map.get(c.name)] : (map.groups.get(c.name) || []));
         const ordered = enc.combatants.filter((c) => tokensOf(c).length && !c.off);
@@ -5361,6 +5639,7 @@ class AtlasLink {
         });
         const cur = enc.combatants.find((c) => c.current);
         if (!cur) this.setTurnRing(view, null);
+        this.updateMarkLayers(view, session, enc, tokensOf, cur);
         // a group's turn: its first token still standing (else its first token)
         let curTok = null;
         if (cur) {
@@ -5399,6 +5678,11 @@ class AtlasLink {
       }
     } finally {
       this.pushing = false;
+      if (this.editPending) {
+        this.editPending = false;
+        if (this.pullTimer) clearTimeout(this.pullTimer);
+        this.pullTimer = setTimeout(() => this.pull(view), 120);
+      }
     }
   }
 
@@ -5417,13 +5701,17 @@ class AtlasLink {
       const list = map.groups.get(c.name);
       if (!list || !list.length) continue;
       let delta = 0;
+      const eachHp = session.stat(c).each;
+      // a token can't hold less than 0 or more than its max, so an overkill (or an over-heal) moves
+      // the pool by what the token actually lost or gained - not by the full number typed in
+      const held = (v) => Math.max(0, Math.min(eachHp ?? Infinity, v));
       for (const id of list) {
         const tok = tokens[id];
         const last = this.pushed.get(id);
         if (!tok || !last) continue;
         const now = ((tok.resources || {}).hp || {}).current;
         if (now === undefined || now === last.hp) continue;
-        delta += now - last.hp;
+        delta += held(now) - held(last.hp);
         last.hp = now;
       }
       const pool = session.stat(c).hp;
@@ -5593,6 +5881,8 @@ class InitiativeSettingTab extends PluginSettingTab {
     toggle("Live-sync with open Atlas maps", "While a fight runs: initiative order, current turn, round, HP and conditions go onto the matching map tokens, and HP / conditions changed on the map come back (to character sheets too). Uses Atlas internals - if an Atlas update changes them, turn this off.", "atlasSync");
     toggle("Use Atlas's initiative tracker too", "Off (default): the fight runs in Roll for Initiative only, and Atlas's own tracker is left alone; HP and conditions still sync to the tokens. Start a fight by selecting tokens on the map and pressing Roll initiative on the bar. On: the order, turn and round are also written into Atlas's tracker.", "atlasTracker");
     toggle("Mark whose turn it is", "A glowing ring around the token whose turn it is on the open Atlas map; on a group's turn, around every standing token of the group. It stays for the whole turn, and the tokens can still be selected and moved one by one.", "atlasTurnRing");
+    toggle("Glow around the tokens by who they are (experimental)", "While a fight runs, a thin soft band of colour around every fighter's token: heroes blue, enemies red, allies green, NPCs yellow. For now it only shows on your own map window, not on the players' view, so it is off by default.", "atlasFactionGlow");
+    toggle("Show the turn ring on the players' window (experimental)", "When it's a hero's turn, try to show the glowing ring around that hero's token on Atlas's player view. It never shows on enemies, allies or NPCs. This is still being worked on and may not show anything yet, so it is off by default.", "atlasPlayerRing");
     toggle("Center the map on whose turn it is", "When the turn moves on, the open Atlas map pans to that creature's token, or to the middle of a group's tokens (the zoom stays as it is).", "atlasFollowTurn");
     toggle("Atlas \"Start fight\" starts Roll for Initiative", "When Atlas adds an encounter to its initiative tracker (Start fight / Add to initiative), the same fight starts here: rolled, in the sidebar and the Roll Initiative note. A single token added mid-fight joins the running fight.", "atlasStartsRoll");
     new Setting(containerEl)
@@ -5636,7 +5926,7 @@ class InitiativeSettingTab extends PluginSettingTab {
 // Plugin
 // ---------------------------------------------------------------------------
 
-const API_VERSION = "1.8.3";
+const API_VERSION = "1.9.0";
 const TEMPLATE = "```" + BLOCK + "\nname New encounter\nparty\n2x [[Goblin Warrior]]\n```\n";
 const ENCOUNTER_TEMPLATE = "```" + ENCOUNTER_BLOCK + "\n```\n";
 
@@ -5701,6 +5991,11 @@ class RollInitiativePlugin extends Plugin {
       id: "atlas-ungroup-selected",
       name: "Atlas: remove the selected tokens from their group",
       callback: () => this.atlas.ungroupSelected(),
+    });
+    this.addCommand({
+      id: "atlas-diagnostics",
+      name: "Atlas: diagnostics (saves a report note to send to the developer)",
+      callback: () => this.atlas.diagnose(),
     });
     this.addCommand({
       id: "atlas-fight-selected",

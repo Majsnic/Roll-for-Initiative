@@ -2113,3 +2113,35 @@ button.ri-cond:hover {
 @media (prefers-reduced-motion: reduce) {
 	.ri-turn-ring { animation: none; }
 }
+
+/* soft halo under each fighter's token on the GM's map (colour set per token) */
+.ri-faction-glows {
+	position: fixed;
+	overflow: hidden;
+	pointer-events: none;
+	z-index: var(--layer-status-bar, 15);
+}
+.ri-faction-glow {
+	position: absolute;
+	box-sizing: border-box;
+	border-radius: 50%;
+	pointer-events: none;
+	/* clear over the token itself; the colour is a thin soft band that starts at the token's edge
+	   (the element is 1.2x the token, so the edge sits at about 83%) and fades out about 8px beyond it */
+	background: radial-gradient(circle closest-side,
+		transparent 79%,
+		color-mix(in srgb, var(--ri-mark, #eab308) 50%, transparent) 85%,
+		color-mix(in srgb, var(--ri-mark, #eab308) 18%, transparent) 93%,
+		transparent 100%);
+}
+
+/* the tracker in the sidebar: the header with Next / Previous stays in view while the list scrolls */
+.ri.ri-sidebar .ri-head {
+	position: sticky;
+	top: 0;
+	z-index: 5;
+	margin-bottom: 6px;
+	padding: 6px 0;
+	background: var(--background-secondary);
+	border-bottom: 1px solid var(--background-modifier-border);
+}

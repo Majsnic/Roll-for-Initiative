@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.9.0 (in progress)
+- **Glow around the tokens by who they are** (experimental, GM window): a soft band of colour around every fighter's token on the Atlas map: heroes blue, enemies red, allies green, NPCs yellow. Settings → Atlas VTT.
+- **Turn ring on the players' window** (experimental): on a hero's turn only, never on enemies, allies or NPCs. Settings → Atlas VTT.
+- The turn ring sits inside the map, so Atlas's own cards (Ctrl+hover statblock, menus) appear over it.
+- Damage on one token of a group: that token takes the hit, not a random one.
+- HP edited on a map token isn't overwritten before it's read back; overkill or over-healing on a group token moves the pool only by what the token really lost or gained.
+- Saved rolls in a map's dice log no longer open "Who takes the damage?" when the map loads.
+- The sidebar tracker's header (Next / Previous) stays in view while the list scrolls.
+- New command *Atlas: diagnostics*: saves a report note about how Atlas looks to the plugin.
+
 ## 1.8.3
 - **Fights from the Atlas map, in Roll for Initiative's own tracker.** Select tokens on the map (Shift-click or drag a box) and press **Roll initiative** on the bar at the bottom of the map. A marked group comes in whole. While a fight runs, selected tokens that aren't in it get **Add to fight**. (Command: *Atlas: roll initiative for the selected tokens*.)
   - The fight runs in Roll for Initiative only; Atlas's own initiative tracker is left alone. HP and conditions still sync to the tokens, and the fight stays linked to exactly the tokens you picked.
