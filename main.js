@@ -4871,11 +4871,15 @@ class AtlasLink {
       host = op && op !== doc.body && op !== doc.documentElement ? op : null;
     } catch (e) { host = null; }
     if (host) {
-      if (box.parentElement !== host) {
-        let anchor = canvas;
-        while (anchor.parentElement && anchor.parentElement !== host) anchor = anchor.parentElement;
-        host.insertBefore(box, anchor.nextSibling);
+      // right after the canvas; the colour glows first and the turn ring after them, so the
+      // ring is drawn on top of the glow (both stay under Atlas's own cards that follow)
+      let anchor = canvas;
+      while (anchor.parentElement && anchor.parentElement !== host) anchor = anchor.parentElement;
+      let prev = anchor;
+      if (!box.classList.contains("ri-faction-glows")) {
+        while (prev.nextSibling && prev.nextSibling !== box && prev.nextSibling.classList && prev.nextSibling.classList.contains("ri-faction-glows")) prev = prev.nextSibling;
       }
+      if (box.parentElement !== host || box.previousSibling !== prev) host.insertBefore(box, prev.nextSibling);
       const hr = host.getBoundingClientRect();
       box.style.position = "absolute";
       box.style.zIndex = "0";
