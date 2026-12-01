@@ -2145,3 +2145,20 @@ button.ri-cond:hover {
 	background: var(--background-secondary);
 	border-bottom: 1px solid var(--background-modifier-border);
 }
+
+/* "Area damage hit your own side" */
+.ri-ff-modal .ri-ff-intro { color: var(--text-muted); margin-top: 0; }
+.ri-ff-list { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
+.ri-ff-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 6px 10px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	cursor: pointer;
+}
+.ri-ff-row:hover { background: var(--background-modifier-hover); }
+.ri-ff-name { flex: 1; font-weight: var(--font-semibold); }
+.ri-ff-lost { color: var(--color-red); font-variant-numeric: tabular-nums; }
+.ri-ff-others { color: var(--text-muted); font-size: var(--font-ui-small); }

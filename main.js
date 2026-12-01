@@ -81,6 +81,7 @@ const DEFAULT_SETTINGS = {
   atlasGroups: {}, // map path -> [{ id, tokens: [tokenId…], pair }] marked on the map
   atlasFollowTurn: true, // center the open Atlas map on whose turn it is
   atlasTracker: false, // also fill Atlas's own initiative tracker
+  askFriendlyFire: true, // several fighters hit on the map at once, some on the caster's side: ask
   atlasTurnRing: true, // ring around whose turn it is (all of a group's tokens) on the map
   atlasFactionGlow: false, // experimental, GM window only: soft glow around every fighter (heroes blue, enemies red, allies green, NPCs yellow)
   atlasPlayerRing: false, // experimental: the turn ring on the players' window, on a hero's turn only
@@ -5696,6 +5697,9 @@ class AtlasLink {
     const byId = new Map([...ids].map(([n, id]) => [id, n]));
     const map = this.mapping(view, session);
     const tokens = view.atlasStore.getState().objects.tokens;
+    // fighters who lost HP on the map in this one go (Combat+'s "Apply damage" on a spell's area,
+    // for example): if that hits the caster's own side, the GM is asked whether it should
+    const hits = [];
     // a group: HP taken (or healed) on any of its tokens moves the pool by that much
     for (const c of session.enc.combatants) {
       const list = map.groups.get(c.name);
@@ -5715,7 +5719,11 @@ class AtlasLink {
         last.hp = now;
       }
       const pool = session.stat(c).hp;
-      if (delta && pool !== undefined) await session.setHpFromMap(c, Math.max(0, Math.min(c.maxHp ?? Infinity, pool + delta)));
+      if (delta && pool !== undefined) {
+        const to = Math.max(0, Math.min(c.maxHp ?? Infinity, pool + delta));
+        if (to < pool) hits.push({ name: c.name, lost: pool - to });
+        await session.setHpFromMap(c, to);
+      }
     }
     for (const c of session.enc.combatants) {
       const id = map.get(c.name);
@@ -5724,6 +5732,8 @@ class AtlasLink {
       if (!tok || !last) continue;
       const hp = (tok.resources || {}).hp || {};
       if (hp.current !== undefined && hp.current !== last.hp) {
+        const was = session.stat(c).hp;
+        if (was !== undefined && hp.current < was) hits.push({ name: c.name, lost: was - Math.max(0, hp.current) });
         last.hp = hp.current;
         await session.setHpFromMap(c, hp.current, hp.max !== last.max ? hp.max : undefined);
         last.max = hp.max;
@@ -5735,7 +5745,76 @@ class AtlasLink {
       for (const cid of added) { const n = byId.get(cid); if (n && n !== "exhaustion") await session.addCondition(c, capitalize(n)); }
       for (const cid of removed) { const n = byId.get(cid); if (n && n !== "exhaustion") await session.removeCondition(c, capitalize(n)); }
     }
+    if (hits.length >= 2) this.askFriendlyFire(session, hits);
   }
+
+  /** Several fighters lost HP on the map at once (an area spell applied by Combat+ for Atlas VTT,
+   *  or any other tool that changes token HP): when some of them are on the caster's side (the
+   *  fighter whose turn it is) or neutral NPCs, ask whether they really take it. */
+  askFriendlyFire(session, hits) {
+    if (!this.plugin.settings.askFriendlyFire || !session.isRunning()) return false;
+    const cur = session.enc.combatants.find((c) => c.current);
+    if (!cur) return false;
+    const side = (c) => { const d = session.colour(c); return d === "pc" || d === "ally" ? "party" : d; };
+    const mine = side(cur);
+    const rows = hits.map((h) => ({ ...h, c: session.enc.combatants.find((x) => x.name === h.name) })).filter((h) => h.c);
+    const own = rows.filter((h) => side(h.c) === mine || side(h.c) === "neutral");
+    if (!own.length) return false;
+    new FriendlyFireModal(this.plugin, session, cur, rows, own).open();
+    return true;
+  }
+}
+
+/** "Area damage hit your own side": the fighters on the caster's side (and neutral NPCs) that a
+ *  multi-creature hit on the map just damaged; the ones unticked get their HP back. */
+class FriendlyFireModal extends Modal {
+  constructor(plugin, session, caster, rows, own) {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.ref = { sourcePath: session.sourcePath, id: session.enc.id || "" };
+    this.caster = caster.name;
+    this.rows = rows;
+    this.own = own;
+    this.keep = new Map(own.map((h) => [h.name, true]));
+  }
+  onOpen() {
+    const { contentEl } = this;
+    this.modalEl.addClass("ri-ff-modal");
+    contentEl.empty();
+    contentEl.createEl("h3", { text: "Area damage hit your own side" });
+    const total = this.rows.length;
+    contentEl.createEl("p", { cls: "ri-ff-intro", text: `${total} creatures lost HP at once on the map. These are on ${this.caster}'s side or neutral. Who really takes the damage?` });
+    const list = contentEl.createDiv({ cls: "ri-ff-list" });
+    for (const h of this.own) {
+      const row = list.createEl("label", { cls: "ri-ff-row" });
+      const cb = row.createEl("input", { type: "checkbox" });
+      cb.checked = true;
+      cb.onchange = () => this.keep.set(h.name, cb.checked);
+      row.createSpan({ cls: "ri-ff-name", text: h.name });
+      row.createSpan({ cls: "ri-ff-lost", text: `−${h.lost} HP` });
+    }
+    const others = this.rows.filter((h) => !this.own.includes(h));
+    if (others.length) contentEl.createEl("p", { cls: "ri-ff-others", text: `Also hit: ${others.map((h) => `${h.name} −${h.lost}`).join(", ")}` });
+    const btns = contentEl.createDiv({ cls: "modal-button-container" });
+    const ok = btns.createEl("button", { cls: "mod-cta", text: "Apply" });
+    ok.onclick = () => this.finish(false);
+    const none = btns.createEl("button", { text: "None of them" });
+    none.onclick = () => this.finish(true);
+  }
+  /** Unticked (or all, with `undoAll`) get back what they lost. */
+  async finish(undoAll) {
+    this.close();
+    const back = this.own.filter((h) => undoAll || !this.keep.get(h.name));
+    if (!back.length) return;
+    const session = (await this.plugin.findSession(this.ref)) || null;
+    if (!session) return;
+    for (const h of back) {
+      const c = session.enc.combatants.find((x) => x.name === h.name);
+      if (c) await session.changeHp(c, h.lost, "heal");
+    }
+    new Notice(`Damage taken back: ${back.map((h) => h.name).join(", ")}`);
+  }
+  onClose() { this.contentEl.empty(); }
 }
 
 class AtlasEncounterModal extends SuggestModal {
@@ -5880,6 +5959,7 @@ class InitiativeSettingTab extends PluginSettingTab {
     });
     toggle("Live-sync with open Atlas maps", "While a fight runs: initiative order, current turn, round, HP and conditions go onto the matching map tokens, and HP / conditions changed on the map come back (to character sheets too). Uses Atlas internals - if an Atlas update changes them, turn this off.", "atlasSync");
     toggle("Use Atlas's initiative tracker too", "Off (default): the fight runs in Roll for Initiative only, and Atlas's own tracker is left alone; HP and conditions still sync to the tokens. Start a fight by selecting tokens on the map and pressing Roll initiative on the bar. On: the order, turn and round are also written into Atlas's tracker.", "atlasTracker");
+    toggle("Ask when area damage hits your own side", "When several fighters lose HP on the map at once (for example a Fireball applied by Combat+ for Atlas VTT) and some of them are on the side of whoever's turn it is, or neutral NPCs, a window asks which of them really take it. The ones you untick get their HP back.", "askFriendlyFire");
     toggle("Mark whose turn it is", "A glowing ring around the token whose turn it is on the open Atlas map; on a group's turn, around every standing token of the group. It stays for the whole turn, and the tokens can still be selected and moved one by one.", "atlasTurnRing");
     toggle("Glow around the tokens by who they are (experimental)", "While a fight runs, a thin soft band of colour around every fighter's token: heroes blue, enemies red, allies green, NPCs yellow. For now it only shows on your own map window, not on the players' view, so it is off by default.", "atlasFactionGlow");
     toggle("Show the turn ring on the players' window (experimental)", "When it's a hero's turn, try to show the glowing ring around that hero's token on Atlas's player view. It never shows on enemies, allies or NPCs. This is still being worked on and may not show anything yet, so it is off by default.", "atlasPlayerRing");
@@ -7181,7 +7261,7 @@ module.exports._internals = {
   difficulty, sheetApplyDamage, sheetApplyHeal, sheetDeathSave, damageMonster, healMonster,
   findBlock, concentrationDc, Session, SheetBridge, CreatureResolver, StatblockView, setAtlasCounter, spreadGroupHp, DamageTargetModal,
   parseEncounterCreature, parseEncounterSpec, isNpcNote, quoteLinks, serializeEncounterSpec, difficultyWord,
-  atlasEncounterToSpec, matchSheet, imageBaseName, AtlasLink,
+  atlasEncounterToSpec, matchSheet, imageBaseName, AtlasLink, FriendlyFireModal,
   SYSTEMS, CyberBridge, cpredHit, cpredWoundConditions, cpredDeathSave, statsFromCyberpunk, cpredInitMod,
   groupAlive, groupAreaHp, groupChunks, specAddText, folderPath, renderPlayerView, PlayerScreenChild, CombatWizardModal, DamageTargetModal, damageTargets, diceRollContext, conSaveFrom, concentrationCond, hpBand,
 };

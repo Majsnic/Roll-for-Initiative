@@ -9,6 +9,7 @@
 - Saved rolls in a map's dice log no longer open "Who takes the damage?" when the map loads.
 - The sidebar tracker's header (Next / Previous) stays in view while the list scrolls.
 - New command *Atlas: diagnostics*: saves a report note about how Atlas looks to the plugin.
+- **Works with Combat+ for Atlas VTT:** damage its spell areas apply to tokens comes into the fight (groups, character sheets). When one hit damages several fighters and some are on the side of whoever's turn it is (or neutral NPCs), a window asks which of them really take it; the unticked ones get their HP back. Settings → Atlas VTT → *Ask when area damage hits your own side*.
 
 ## 1.8.3
 - **Fights from the Atlas map, in Roll for Initiative's own tracker.** Select tokens on the map (Shift-click or drag a box) and press **Roll initiative** on the bar at the bottom of the map. A marked group comes in whole. While a fight runs, selected tokens that aren't in it get **Add to fight**. (Command: *Atlas: roll initiative for the selected tokens*.)
