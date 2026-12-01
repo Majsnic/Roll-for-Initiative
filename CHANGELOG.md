@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **Damage from a spell's area on the map.** When a hero casts an area spell with Combat+ for Atlas VTT set to roll for NPCs only (it leaves heroes' spells to the players), or with its rolling off, or when you draw an area yourself, a window lists everyone inside it. Type the damage the player rolled, pick the save (DEX, CON…) and DC, **Roll monsters' saves** (each token rolls its own), set Full / Half / None for anyone else (players say whether they saved), and **Apply**. Each goblin of a group loses its own share, never more than it has left. Lasting spells (Spirit Guardians…) don't ask. Settings → Atlas VTT → *Damage from spell areas on the map*.
+
 ## 1.9.0
 - **Glow around the tokens on the players' window** (experimental): Atlas's player window (Atlas 0.21+) shows a band of colour around every fighter's token: heroes blue, enemies red, allies green, NPCs yellow. Never on the GM's map, and only on tokens the players can see (not hidden, not in fog or darkness), so nothing is given away. Settings → Atlas VTT.
 - **Turn ring on the players' window** (experimental): on a hero's turn the ring shows around that hero on the player window too; never on enemies, allies or NPCs, and only where the players can see the token. Settings → Atlas VTT.

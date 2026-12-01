@@ -82,6 +82,7 @@ const DEFAULT_SETTINGS = {
   atlasFollowTurn: true, // center the open Atlas map on whose turn it is
   atlasTracker: false, // also fill Atlas's own initiative tracker
   askFriendlyFire: true, // several fighters hit on the map at once, some on the caster's side: ask
+  areaDamage: true, // a spell area appears on the map nobody rolls for (a hero's spell): ask who takes it
   atlasAutoGroup: true, // Roll initiative from map tokens: same creatures (not in a marked group) fight as one group
   atlasTurnRing: true, // ring around whose turn it is (all of a group's tokens) on the map
   atlasFactionGlow: false, // experimental, players' window only: soft glow around every fighter they can see (heroes blue, enemies red, allies green, NPCs yellow)
@@ -450,6 +451,8 @@ function statsFromCreature(obj) {
   if (typeof obj.image === "string") out.image = obj.image;
   if (typeof obj.name === "string") out.name = obj.name;
   out.conSave = conSaveFrom(obj);
+  out.saves = {};
+  for (const ab of ABILITIES) { const v = saveFrom(obj, ab); if (v !== undefined) out.saves[ab] = v; }
   return out;
 }
 
@@ -651,6 +654,32 @@ function hpBand(hp, max) {
 const concentrationDc = (damage) => Math.min(30, Math.max(10, Math.floor(damage / 2)));
 /** The "Concentrating" condition on a combatant (any spelling that starts with "concentrat"). */
 const concentrationCond = (conditions) => (conditions || []).find((x) => String(x.name || "").toLowerCase().startsWith("concentrat")) || null;
+
+const ABILITIES = ["str", "dex", "con", "int", "wis", "cha"];
+const ABILITY_NAMES = { str: "strength", dex: "dexterity", con: "constitution", int: "intelligence", wis: "wisdom", cha: "charisma" };
+/** Saving throw bonus for one ability (str, dex, con, int, wis, cha) from a statblock /
+ *  frontmatter object: its `saves` entry, else the ability's modifier. */
+function saveFrom(obj, ab) {
+  if (!obj || typeof obj !== "object") return undefined;
+  const i = ABILITIES.indexOf(ab);
+  if (i < 0) return undefined;
+  const re = new RegExp(`^(${ab}|${ABILITY_NAMES[ab]})$`, "i");
+  const sv = obj.saves ?? obj.saving_throws ?? obj.savingThrows;
+  const scan = (x) => {
+    if (x == null) return undefined;
+    if (Array.isArray(x)) { for (const y of x) { const v = scan(y); if (v !== undefined) return v; } return undefined; }
+    if (typeof x === "object") { for (const [k, v] of Object.entries(x)) if (re.test(String(k).trim())) return toInt(v); return undefined; }
+    const m = new RegExp(`\\b(?:${ab}|${ABILITY_NAMES[ab]})\\b\\s*([+-−]\\s*\\d+)`, "i").exec(String(x));
+    return m ? toInt(m[1].replace("−", "-").replace(/\s+/g, "")) : undefined;
+  };
+  const fromSaves = scan(sv);
+  if (fromSaves !== undefined) return fromSaves;
+  let stats = obj.stats;
+  if (typeof stats === "string") stats = (stats.match(/-?\d+/g) || []).map(Number);
+  if (Array.isArray(stats) && stats.length > i && toInt(stats[i]) !== undefined) return abilityMod(toInt(stats[i]));
+  const score = toInt(obj[ab]) ?? toInt(obj[ABILITY_NAMES[ab]]) ?? toInt(obj[`${ab}_score`]);
+  return score !== undefined ? abilityMod(score) : undefined;
+}
 
 /** CON saving throw bonus from a statblock / frontmatter object: `saves`
  *  (list of { constitution: 5 }, an object, or "Con +5, Wis +2"), else the CON score. */
@@ -1462,6 +1491,7 @@ class Session {
       sp: c.sp, body: c.body ?? r.body, deathPenalty: c.dsp || 0, threat: r.threat,
       dead: (c.conditions || []).some((x) => x.name === "Dead"),
       conSave: c.con ?? r.conSave,
+      saves: r.saves,
       ...this.groupStat(c, r),
     };
   }
@@ -4964,7 +4994,19 @@ class AtlasLink {
     // while a map is fully loaded, and whatever a load brings in counts as already seen.
     const mapReady = () => { try { const st = view.atlasStore.getState(); return st.mapLoaded !== false && st.isMapLoading !== true; } catch (e) { return true; } };
     let ready = mapReady();
+    // areas on the map (a spell's area from Combat+ for Atlas VTT, or one you draw): a new one
+    // during a hero's turn asks who in it takes the spell's damage
+    const areaIds = () => { try { return Object.keys(view.atlasStore.getState().objects.measures || {}); } catch (e) { return []; } };
+    let knownAreas = new Set(areaIds());
     rec.unsub = view.atlasStore.subscribe(() => {
+      if (ready) {
+        const nowAreas = areaIds();
+        if (nowAreas.length !== knownAreas.size || nowAreas.some((id) => !knownAreas.has(id))) {
+          const fresh = nowAreas.filter((id) => !knownAreas.has(id));
+          knownAreas = new Set(nowAreas);
+          if (fresh.length && fresh.length <= 2) for (const id of fresh) this.onNewArea(view, id).catch((err) => console.warn("Roll for Initiative: area", err));
+        }
+      } else knownAreas = new Set(areaIds());
       // a roll in Atlas (its statblocks / character cards): ask who takes the damage
       if (!mapReady()) ready = false;
       else if (!ready) { ready = true; lastRoll = logTop(); }
@@ -5466,6 +5508,62 @@ class AtlasLink {
     return spec;
   }
 
+  /** Combat+ for Atlas VTT, if it's on (read only: its settings and the spells it has cast). */
+  combatPlus() {
+    try {
+      const cp = this.app.plugins && this.app.plugins.plugins && this.app.plugins.plugins["atlas-spell-effects"];
+      return cp && cp.settings ? cp : null;
+    } catch (e) { return null; }
+  }
+  /** A new area on the map. If it's a spell nobody rolls damage for (a hero's spell while Combat+
+   *  rolls for NPCs only, or Combat+'s rolling is off / not installed), ask who in it takes the
+   *  damage: Roll for Initiative's area damage window. */
+  async onNewArea(view, areaId) {
+    if (!this.plugin.settings.areaDamage) return false;
+    const st0 = view.atlasStore.getState();
+    const area = ((st0.objects || {}).measures || {})[areaId];
+    if (!area || area.shape === "ruler" || area.type === "ruler") return false;
+    const session = await this.plugin.syncSession();
+    if (!session || !session.isRunning()) return false;
+    const cur = session.enc.combatants.find((c) => c.current);
+    if (!cur) return false;
+    const heroTurn = session.disp(cur) === "pc";
+    const cp = this.combatPlus();
+    let name = "", lasting = false;
+    if (cp) {
+      const cs = cp.settings;
+      // Combat+ rolls this one itself (its card has Apply damage): leave it to Combat+
+      if (cs.rolling && (cs.rollWho !== "npcs" || !heroTurn)) return false;
+      const rec = cs.areas && cs.areas[areaId];
+      const ef = rec && Array.isArray(cp.effects) ? cp.effects.find((e) => e && e.id === rec.effect) : null;
+      if (ef) { name = String(ef.name || ""); lasting = !!ef.lasting; }
+    }
+    if (lasting) return false; // a lasting spell (Spirit Guardians…): its damage comes turn by turn
+    // which tokens Atlas counts in the area (it needs a moment to draw it)
+    let ids = null;
+    for (let i = 0; i < 8 && !ids; i++) {
+      await new Promise((r) => setTimeout(r, 150));
+      try {
+        const svc = view.serviceManager && view.serviceManager.getRendererService && view.serviceManager.getRendererService();
+        const rd = svc && svc.getRenderer ? svc.getRenderer() : null;
+        const got = rd && typeof rd.tokensInMeasure === "function" ? rd.tokensInMeasure(areaId) : null;
+        if (Array.isArray(got)) ids = got.filter((x) => typeof x === "string");
+      } catch (e) { ids = null; }
+    }
+    if (!ids || !ids.length) return false;
+    const byName = new Map();
+    for (const tid of ids) {
+      let c = null;
+      try { c = this.combatantOfToken(view, session, tid); } catch (e) { c = null; }
+      if (!c) continue;
+      if (!byName.has(c.name)) byName.set(c.name, { name: c.name, tokens: [] });
+      byName.get(c.name).tokens.push(tid);
+    }
+    if (!byName.size) return false;
+    new AreaDamageModal(this.plugin, view, session, { spell: name, caster: cur.name, hits: [...byName.values()] }).open();
+    return true;
+  }
+
   /** A token's current HP on any open map (undefined: not found / no HP). */
   tokenHpOf(id) {
     for (const v of this.mapViews()) {
@@ -5690,9 +5788,14 @@ class AtlasLink {
         if (mapEdited) this.editPending = true;
         // the token the GM just hit (if any) is the one that takes the damage
         const focus = this.plugin.hitFocus && this.plugin.hitFocus.get(c.name);
-        const pref = focus && Date.now() - focus.at < 5000 ? list.indexOf(focus.id) : -1;
-        const want = mapEdited ? null : spreadGroupHp(toks.map((t) => (((t.resources || {}).hp || {}).current)), visible, each, pref);
-        if (!mapEdited && focus && (pref >= 0 || Date.now() - focus.at >= 5000)) this.plugin.hitFocus.delete(c.name);
+        const fresh = focus && Date.now() - focus.at < 5000;
+        const pref = fresh && focus.id ? list.indexOf(focus.id) : -1;
+        // several tokens hit at once (an area): each loses what it took, then the pool settles the rest
+        let curHp = toks.map((t) => (((t.resources || {}).hp || {}).current));
+        const perHit = fresh && focus.per ? list.some((id) => focus.per.has(id)) : false;
+        if (perHit) curHp = curHp.map((h, i) => (focus.per.has(list[i]) ? Math.max(0, Math.min(each, Number.isFinite(h) ? h : each) - focus.per.get(list[i])) : h));
+        const want = mapEdited ? null : spreadGroupHp(curHp, visible, each, pref);
+        if (!mapEdited && focus && (pref >= 0 || perHit || Date.now() - focus.at >= 5000)) this.plugin.hitFocus.delete(c.name);
         const wantConds = new Set();
         for (const cond of s.conditions || []) { const cid = ids.get(String(cond.name).toLowerCase()); if (cid) wantConds.add(cid); }
         list.forEach((id, i) => {
@@ -5872,6 +5975,141 @@ class AtlasLink {
     new FriendlyFireModal(this.plugin, session, cur, rows, own).open();
     return true;
   }
+}
+
+/** A spell's area on the map: everyone in it, the damage the player rolled, saves (monsters'
+ *  rolled here, players say theirs), Full / Half / None per creature, then Apply. */
+class AreaDamageModal extends Modal {
+  constructor(plugin, view, session, info) {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.view = view;
+    this.ref = { sourcePath: session.sourcePath, id: session.enc.id || "" };
+    this.info = info;
+    this.ability = "dex";
+    this.halfOnSave = true;
+    // one row per fighter; a group's row has one entry per token caught in the area
+    this.rows = info.hits.map((h) => {
+      const c = session.enc.combatants.find((x) => x.name === h.name);
+      const player = !!(c && session.disp(c) === "pc");
+      const group = !!(c && session.isGroup(c));
+      const st = c ? session.stat(c) : {};
+      return { name: h.name, player, group, side: c ? session.colour(c) : "enemy", saves: st.saves || {},
+        tokens: h.tokens.map((id) => ({ id, outcome: "full", roll: null })) };
+    });
+  }
+  onOpen() {
+    this.modalEl.addClass("ri-area-modal");
+    this.draw();
+  }
+  draw() {
+    const { contentEl } = this;
+    contentEl.empty();
+    const { spell, caster } = this.info;
+    contentEl.createEl("h3", { text: `${spell || "Spell area"}: who takes the damage?` });
+    contentEl.createEl("p", { cls: "ri-area-sub", text: `${caster}'s turn · ${this.rows.reduce((a, r) => a + r.tokens.length, 0)} in the area` });
+    const top = contentEl.createDiv({ cls: "ri-area-top" });
+    top.createSpan({ text: "Damage" });
+    this.amountEl = top.createEl("input", { type: "number", cls: "ri-area-amount", attr: { min: "0", placeholder: "rolled" } });
+    if (this.amount !== undefined) this.amountEl.value = String(this.amount);
+    this.amountEl.oninput = () => { this.amount = Number(this.amountEl.value); };
+    const sv = top.createEl("select", { cls: "dropdown ri-area-ability" });
+    for (const ab of ["none", ...ABILITIES]) { const o = sv.createEl("option", { text: ab === "none" ? "No save" : `${ab.toUpperCase()} save` }); o.value = ab; }
+    sv.value = this.ability;
+    sv.onchange = () => { this.ability = sv.value; this.draw(); };
+    if (this.ability !== "none") {
+      top.createSpan({ text: "DC" });
+      const dc = top.createEl("input", { type: "number", cls: "ri-area-dc", attr: { min: "1", placeholder: "DC" } });
+      if (this.dc) dc.value = String(this.dc);
+      dc.oninput = () => { this.dc = Number(dc.value); };
+      const half = top.createEl("label", { cls: "ri-area-half" });
+      const hb = half.createEl("input", { type: "checkbox" });
+      hb.checked = this.halfOnSave;
+      hb.onchange = () => { this.halfOnSave = hb.checked; };
+      half.createSpan({ text: "Half on a save" });
+      const roll = top.createEl("button", { text: "Roll monsters' saves" });
+      roll.onclick = () => this.rollSaves();
+    }
+    const list = contentEl.createDiv({ cls: "ri-area-list" });
+    for (const row of this.rows) {
+      const el = list.createDiv({ cls: `ri-area-row ri-side-${row.side}` });
+      const left = el.createDiv({ cls: "ri-area-who" });
+      left.createSpan({ cls: "ri-area-name", text: row.name });
+      if (row.group) left.createSpan({ cls: "ri-area-count", text: `${row.tokens.length} in the area` });
+      const rolls = row.tokens.filter((t) => t.roll);
+      if (rolls.length) left.createSpan({ cls: "ri-area-rolls", text: rolls.map((t) => `${t.roll.total}${t.roll.saved ? " ✓" : " ✗"}`).join(" · ") });
+      else if (row.player && this.ability !== "none") left.createSpan({ cls: "ri-area-hint", text: "rolls their own save" });
+      const seg = el.createDiv({ cls: "ri-area-seg" });
+      const all = (o) => row.tokens.every((t) => t.outcome === o);
+      for (const [o, label] of [["full", "Full"], ["half", "Half"], ["none", "None"]]) {
+        const b = seg.createEl("button", { text: label, cls: all(o) ? "is-active" : "" });
+        b.onclick = () => { for (const t of row.tokens) t.outcome = o; this.draw(); };
+      }
+    }
+    const btns = contentEl.createDiv({ cls: "modal-button-container" });
+    const ok = btns.createEl("button", { cls: "mod-cta", text: "Apply" });
+    ok.onclick = () => this.apply();
+    const no = btns.createEl("button", { text: "Nobody" });
+    no.onclick = () => this.close();
+    setTimeout(() => { try { this.amountEl.focus(); } catch (e) { /* closed */ } }, 30);
+  }
+  /** Each monster token in the area rolls its own save (players say theirs: Full / Half). */
+  async rollSaves() {
+    const dc = Number(this.dc);
+    if (!dc) { new Notice("Type the spell's save DC first."); return; }
+    const ab = this.ability;
+    const reqs = [];
+    const slots = [];
+    for (const row of this.rows) {
+      if (row.player) continue;
+      const mod = row.saves[ab] ?? 0;
+      for (const t of row.tokens) { reqs.push({ kind: "save", formula: `1d20${mod ? signed(mod) : ""}`, mod, label: `${row.name}: ${ab.toUpperCase()} save` }); slots.push(t); }
+    }
+    if (!reqs.length) return;
+    const vals = await this.plugin.rollMany(reqs);
+    slots.forEach((t, i) => {
+      const total = vals[i];
+      const saved = total >= dc;
+      t.roll = { total, saved };
+      t.outcome = saved ? (this.halfOnSave ? "half" : "none") : "full";
+    });
+    this.draw();
+  }
+  async apply() {
+    const amount = Math.max(0, Math.round(Number(this.amountEl && this.amountEl.value)));
+    if (!amount) { new Notice("Type the damage that was rolled."); return; }
+    this.close();
+    const session = await this.plugin.findSession(this.ref);
+    if (!session) return;
+    const atlas = this.plugin.atlas;
+    const of = (o) => (o === "full" ? amount : o === "half" ? Math.floor(amount / 2) : 0);
+    const done = [];
+    for (const row of this.rows) {
+      const c = session.enc.combatants.find((x) => x.name === row.name);
+      if (!c) continue;
+      if (row.group) {
+        // each goblin in the area loses its own share, never more than it has left
+        const per = new Map();
+        let total = 0;
+        for (const t of row.tokens) {
+          const left = atlas ? atlas.tokenHpOf(t.id) : undefined;
+          const lose = Math.min(of(t.outcome), left === undefined ? Infinity : Math.max(0, left));
+          if (lose > 0) { per.set(t.id, lose); total += lose; }
+        }
+        if (!total) continue;
+        (this.plugin.hitFocus || (this.plugin.hitFocus = new Map())).set(c.name, { per, at: Date.now() });
+        await session.changeHp(c, total, "damage");
+        done.push(`${row.name} −${total}`);
+      } else {
+        const amt = of(row.tokens[0].outcome);
+        if (!amt) continue;
+        await session.changeHp(c, amt, "damage");
+        done.push(`${row.name} −${amt}`);
+      }
+    }
+    if (done.length) new Notice(`${this.info.spell || "Area"}: ${done.join(", ")}`);
+  }
+  onClose() { this.contentEl.empty(); }
 }
 
 /** "Area damage hit your own side": the fighters on the caster's side (and neutral NPCs) that a
@@ -6069,6 +6307,7 @@ class InitiativeSettingTab extends PluginSettingTab {
     toggle("Live-sync with open Atlas maps", "While a fight runs: initiative order, current turn, round, HP and conditions go onto the matching map tokens, and HP / conditions changed on the map come back (to character sheets too). Uses Atlas internals - if an Atlas update changes them, turn this off.", "atlasSync");
     toggle("Use Atlas's initiative tracker too", "Off (default): the fight runs in Roll for Initiative only, and Atlas's own tracker is left alone; HP and conditions still sync to the tokens. Start a fight by selecting tokens on the map and pressing Roll initiative on the bar. On: the order, turn and round are also written into Atlas's tracker.", "atlasTracker");
     toggle("Group the same creatures automatically", "Roll initiative from tokens selected on the map: every creature with two or more tokens fights as one group (one row with a shared HP pool), so even a whole map makes a short tracker. Groups you marked on the map stay as marked; player characters are never grouped. Off: unmarked tokens fight one by one.", "atlasAutoGroup");
+    toggle("Damage from spell areas on the map", "When a spell's area lands on the Atlas map during a hero's turn and nothing rolls its damage (Combat+ for Atlas VTT rolling for NPCs only, or not rolling, or an area you draw yourself), a window lists everyone inside it: type the damage the player rolled, roll the monsters' saves, set Full / Half / None, Apply. Lasting spells (Spirit Guardians…) don't ask.", "areaDamage");
     toggle("Ask when area damage hits your own side", "When several fighters lose HP on the map at once (for example a Fireball applied by Combat+ for Atlas VTT) and some of them are on the side of whoever's turn it is, or neutral NPCs, a window asks which of them really take it. The ones you untick get their HP back.", "askFriendlyFire");
     toggle("Mark whose turn it is", "A glowing ring around the token whose turn it is on the open Atlas map; on a group's turn, around every standing token of the group. It stays for the whole turn, and the tokens can still be selected and moved one by one.", "atlasTurnRing");
     toggle("Glow around the tokens on the players' window (experimental)", "While a fight runs, Atlas's player window shows a thin soft band of colour around every fighter's token: heroes blue, enemies red, allies green, NPCs yellow. Only on tokens the players can see (not hidden, not in fog or darkness); never on your own map.", "atlasFactionGlow");
@@ -7371,7 +7610,7 @@ module.exports._internals = {
   difficulty, sheetApplyDamage, sheetApplyHeal, sheetDeathSave, damageMonster, healMonster,
   findBlock, concentrationDc, Session, SheetBridge, CreatureResolver, StatblockView, setAtlasCounter, spreadGroupHp, DamageTargetModal,
   parseEncounterCreature, parseEncounterSpec, isNpcNote, quoteLinks, serializeEncounterSpec, difficultyWord,
-  atlasEncounterToSpec, matchSheet, imageBaseName, AtlasLink, FriendlyFireModal,
+  atlasEncounterToSpec, matchSheet, imageBaseName, AtlasLink, FriendlyFireModal, AreaDamageModal, saveFrom,
   SYSTEMS, CyberBridge, cpredHit, cpredWoundConditions, cpredDeathSave, statsFromCyberpunk, cpredInitMod,
   groupAlive, groupAreaHp, groupChunks, specAddText, folderPath, renderPlayerView, PlayerScreenChild, CombatWizardModal, DamageTargetModal, damageTargets, diceRollContext, conSaveFrom, concentrationCond, hpBand,
 };
