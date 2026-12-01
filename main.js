@@ -5588,11 +5588,24 @@ class AtlasLink {
   spellKind(name) {
     const n = String(name || "").replace(/^.*?:\s*/, "").trim();
     const f = n ? this.app.metadataCache.getFirstLinkpathDest(n, "") : null;
-    if (f instanceof TFile) {
+    if (f instanceof TFile && this.isSpellNote(f)) {
       const sp = this.plugin.spellEffect(n, "");
-      return sp ? sp.kind : null; // a spell note with no damage: nothing to apply
+      return sp ? sp.kind : null; // a spell note with no damage (Shield, Bless): nothing to apply
     }
+    // a weapon / item note (Rapier, Dagger), or no note at all: an attack, so damage
+    if (f instanceof TFile) return "damage";
     return /heal|cure|regenerat|restor|léč/i.test(n) ? "healing" : "damage";
+  }
+  /** A spell's note (not an item / weapon note): in the character sheet's spell library, or with
+   *  a spell's properties (level, school, casting time, Damage / Effect). */
+  isSpellNote(f) {
+    const fm = (this.app.metadataCache.getFileCache(f) || {}).frontmatter || {};
+    const keys = Object.keys(fm).map((k) => k.toLowerCase());
+    if (keys.some((k) => /^(damage ?\/ ?effect|damage_effect|school|casting[ _]?time|spell[ _]?level)$/.test(k))) return true;
+    if (keys.includes("level") && (keys.includes("components") || keys.includes("duration"))) return true;
+    let lib = "";
+    try { lib = String((this.plugin.bridge && this.plugin.bridge.sheetPlugin && this.plugin.bridge.sheetPlugin.settings && this.plugin.bridge.sheetPlugin.settings.spellLibraryFolder) || ""); } catch (e) { lib = ""; }
+    return !!lib && f.path.startsWith(lib.replace(/\/+$/, "") + "/");
   }
   async flushCombatPlus() {
     const list = (this.cpPending || []).splice(0);
