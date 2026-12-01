@@ -1,6 +1,7 @@
 # Changelog
 
 ## 1.9.0 (in progress)
+- **A hit on one token of a group is a hit on one creature.** 12 damage on a goblin token with 7 HP left kills that goblin; the other 5 don't spill onto the rest of the group (clicking the token in *Who takes the damage?*, or Damage on the bar with one token selected). A hit on the group's row, or on several of its tokens, still comes off the pool.
 - **Roll initiative from the map groups the same creatures automatically.** Select a whole map and press Roll initiative: every creature with two or more tokens fights as one group (one row, shared HP pool), so the tracker stays short. Groups you marked stay as marked; player characters and tokens without a statblock note are never grouped. Settings → Atlas VTT → *Group the same creatures automatically*.
 - **Glow around the tokens by who they are** (experimental, GM window): a soft band of colour around every fighter's token on the Atlas map: heroes blue, enemies red, allies green, NPCs yellow. Settings → Atlas VTT.
 - **Turn ring on the players' window** (experimental): on a hero's turn only, never on enemies, allies or NPCs. Settings → Atlas VTT.

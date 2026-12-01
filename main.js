@@ -1886,7 +1886,14 @@ class Session {
       if (focusId && mode === "damage") (this.plugin.hitFocus || (this.plugin.hitFocus = new Map())).set(c.name, { id: focusId, at: Date.now() });
       if (mode === "max") return this.groupSetEach(c, Math.abs(amount));
       if (mode === "damage" && this.plugin.sys.id === "cpred") return this.cpHit(c, Math.abs(amount), "body");
-      return this.groupHit(c, Math.abs(amount), mode === "heal" ? "heal" : "damage");
+      // a hit on one token of the group is a hit on one creature: it can't lose more than that
+      // token has left - the rest doesn't spill over onto the others (as the rules have it)
+      let amt = Math.abs(amount);
+      if (focusId && mode === "damage" && this.plugin.atlas) {
+        const left = this.plugin.atlas.tokenHpOf(focusId);
+        if (left !== undefined) amt = Math.min(amt, Math.max(0, left));
+      }
+      return this.groupHit(c, amt, mode === "heal" ? "heal" : "damage");
     }
     if (this.plugin.sys.id === "cpred" && (mode === "damage" || mode === "body" || mode === "head" || mode === "direct")) {
       return this.cpHit(c, Math.abs(amount), mode === "damage" ? "body" : mode);
@@ -5238,12 +5245,16 @@ class AtlasLink {
     const session = (await this.plugin.findSession({ sourcePath: cached.sourcePath, id: cached.enc.id || "" })) || cached;
     const targets = names.map((n) => session.enc.combatants.find((c) => c.name === n)).filter(Boolean);
     // which selected token belongs to which fighter (a group takes the hit on that token)
+    // (only when one token of that fighter is selected: several tokens of a group take it from the pool)
     const tokenOf = new Map();
+    const many = new Set();
     for (const id of view.atlasStore.getState().selectedIds || []) {
       let f = null;
       try { f = this.combatantOfToken(view, cached, id); } catch (e) { f = null; }
-      if (f && !tokenOf.has(f.name)) tokenOf.set(f.name, id);
+      if (!f) continue;
+      if (tokenOf.has(f.name)) many.add(f.name); else tokenOf.set(f.name, id);
     }
+    for (const n of many) tokenOf.delete(n);
     for (const c of targets) await session.changeHp(c, amount, heal ? "heal" : "damage", tokenOf.get(c.name));
     if (targets.length) new Notice(`${targets.map((c) => c.name).join(", ")}: ${heal ? "+" : "−"}${amount} HP`);
     return targets.length > 0;
@@ -5383,6 +5394,18 @@ class AtlasLink {
     spec.creatures = spec.creatures.filter((c) => c.count > 0);
     for (const c of spec.creatures) delete c.marked;
     return spec;
+  }
+
+  /** A token's current HP on any open map (undefined: not found / no HP). */
+  tokenHpOf(id) {
+    for (const v of this.mapViews()) {
+      try {
+        const t = ((v.atlasStore.getState().objects || {}).tokens || {})[id];
+        const hp = t && ((t.resources || {}).hp || {}).current;
+        if (Number.isFinite(hp)) return hp;
+      } catch (e) { /* closing */ }
+    }
+    return undefined;
   }
 
   /** A fight from tokens picked on the map: every creature with two or more tokens that aren't in a
