@@ -127,10 +127,12 @@ For when the party splits up, like a city attack where each group fights its own
 With [Atlas VTT](https://github.com/atlas-vtt/atlas-vtt) maps, the fight can run straight from the map, in Roll for Initiative's own tracker. Atlas's initiative tracker isn't needed.
 
 - **Start from the map:** select tokens (Shift-click or drag a box). A bar appears at the bottom of the map: press **Roll initiative**. A marked group comes in whole. While a fight runs, selected tokens that aren't in it get **Add to fight**.
-- **Groups:** **Group for initiative** on the same bar marks the selected tokens as one group row with a shared HP pool. Marks stay on the map for later fights.
+- **Groups:** the same creatures are grouped automatically (one row with a shared HP pool), so even a whole map makes a short tracker. **Group for initiative** on the bar marks groups yourself; marks stay on the map for later fights. Player characters are never grouped.
 - **Whose turn it is:** a yellow ring stays around that token for the whole turn; on a group's turn, around every standing token of the group. The tokens can still be selected and moved one by one, and the map pans to them.
-- **Damage on the map:** select fighters' tokens and the bar gets an amount box with **Damage** and **Heal** (for physical dice). Rolls made in Atlas (statblocks, character cards) open **Who takes the damage?**, and you can click the token on the map to apply it.
-- HP and conditions stay in sync with the tokens. To fill Atlas's own tracker too, turn on Settings → Atlas VTT → *Use Atlas's initiative tracker too*.
+- **The players' window** (experimental): a colour glow around every fighter (heroes blue, enemies red, allies green, NPCs yellow) and the turn ring on a hero's turn, only on tokens the players can see. Your own map stays clean.
+- **Damage on the map:** select fighters' tokens and the bar gets an amount box with **Damage** and **Heal** (for physical dice). Rolls made in Atlas (statblocks, character cards) open **Who takes the damage?**, and you can click the token on the map to apply it. A hit on one goblin of a group can kill that goblin, but the rest of the damage doesn't spill onto the others.
+- **Area spells with [Combat+ for Atlas VTT](https://github.com/dewwwwwws-stack/atlas-spell-effects):** cast from a statblock, aim the area, and Combat+'s *Apply damage* lands in the fight. If it also hit the caster's own side (allies, NPCs, other heroes), a window asks which of them really take it.
+- HP and conditions stay in sync with the tokens, both ways. To fill Atlas's own tracker too, turn on Settings → Atlas VTT → *Use Atlas's initiative tracker too*.
 
 | Roll initiative from the map | Whose turn it is |
 |---|---|
@@ -238,6 +240,7 @@ To update, replace the three files with the ones from the new release.
 | [One DnD Character Sheet](https://github.com/Majsnic/OneDnD-Character-sheet) | Live D&D 2024 player sheets (HP, conditions, death saves). [Video](https://youtu.be/ExLmbPfUDAM) |
 | [Edgerunner Character Sheet](https://github.com/Majsnic/Edgerunner-Character-Sheet) | Live Cyberpunk RED player sheets |
 | [Atlas VTT](https://github.com/atlas-vtt/atlas-vtt) | Battle maps; encounters, live token sync, and characters' Atlas cards in the statblock pane |
+| [Combat+ for Atlas VTT](https://github.com/dewwwwwws-stack/atlas-spell-effects) | Spell areas, animations and save rolls on Atlas maps; its damage comes into the fight |
 
 None of them is required. Without them, type HP and AC into the block yourself.
 

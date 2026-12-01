@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.9.0 (in progress)
+## 1.9.0
 - **Glow around the tokens on the players' window** (experimental): Atlas's player window (Atlas 0.21+) shows a band of colour around every fighter's token: heroes blue, enemies red, allies green, NPCs yellow. Never on the GM's map, and only on tokens the players can see (not hidden, not in fog or darkness), so nothing is given away. Settings → Atlas VTT.
 - **Turn ring on the players' window** (experimental): on a hero's turn the ring shows around that hero on the player window too; never on enemies, allies or NPCs, and only where the players can see the token. Settings → Atlas VTT.
 - **A hit on one token of a group is a hit on one creature.** 12 damage on a goblin token with 7 HP left kills that goblin; the other 5 don't spill onto the rest of the group (clicking the token in *Who takes the damage?*, or Damage on the bar with one token selected). A hit on the group's row, or on several of its tokens, still comes off the pool.
