@@ -84,7 +84,7 @@ const DEFAULT_SETTINGS = {
   askFriendlyFire: true, // several fighters hit on the map at once, some on the caster's side: ask
   atlasAutoGroup: true, // Roll initiative from map tokens: same creatures (not in a marked group) fight as one group
   atlasTurnRing: true, // ring around whose turn it is (all of a group's tokens) on the map
-  atlasFactionGlow: false, // experimental, GM window only: soft glow around every fighter (heroes blue, enemies red, allies green, NPCs yellow)
+  atlasFactionGlow: false, // experimental, players' window only: soft glow around every fighter they can see (heroes blue, enemies red, allies green, NPCs yellow)
   atlasPlayerRing: false, // experimental: the turn ring on the players' window, on a hero's turn only
   atlasFolder: "atlas-vtt",
   combatNote: "Roll Initiative.md",
@@ -4600,11 +4600,49 @@ class AtlasLink {
     const out = [];
     this.app.workspace.iterateAllLeaves((leaf) => {
       const v = leaf.view;
-      const store = v && v.atlasStore;
+      if (!v) return;
+      // Atlas 0.21+: the player window is its own view ("atlas-vtt-local-player"), usually in a
+      // popout window, showing a picture of the GM's map through the players' eyes
+      let vt = "";
+      try { vt = v.getViewType ? v.getViewType() : ""; } catch (e) { vt = ""; }
+      if (vt === "atlas-vtt-local-player") { if (!v.isClosed) out.push(v); return; }
+      const store = v.atlasStore;
       if (!store || typeof store.getState !== "function") return;
       try { if (store.getState().remoteView != null) out.push(v); } catch (e) { /* not ready */ }
     });
     return out;
+  }
+  /** Where the players' window shows the map: its canvas and the camera it's framed with. */
+  playerFrame(pv) {
+    try {
+      const doc = (pv.contentEl && pv.contentEl.ownerDocument) || null;
+      if (!doc) return null;
+      let canvas = doc.getElementById ? doc.getElementById("atlas-player-canvas") : null;
+      if (!canvas) {
+        let area = 0;
+        for (const c of doc.querySelectorAll("canvas")) { const b = c.getBoundingClientRect(); if (b.width * b.height > area) { area = b.width * b.height; canvas = c; } }
+      }
+      const cam = pv.getState ? (pv.getState() || {}).camera : null;
+      if (!canvas || !cam || !Number.isFinite(cam.centerX) || !Number.isFinite(cam.centerY)) return null;
+      return { canvas, cam };
+    } catch (e) { return null; }
+  }
+  /** Which of these tokens the players can see on the GM's map `view`: not hidden, and (with fog
+   *  of war or lighting) standing where the players see. Unknown sight: only hidden ones drop out. */
+  tokensPlayersSee(view, ids) {
+    const st = view.atlasStore.getState();
+    const toks = (st.objects && st.objects.tokens) || {};
+    const list = ids.filter((id) => toks[id] && !toks[id].isHidden && toks[id].hidden !== true && toks[id].visible !== false);
+    let renderer = null;
+    try {
+      const svc = view.serviceManager && view.serviceManager.getRendererService && view.serviceManager.getRendererService();
+      renderer = svc && svc.getRenderer ? svc.getRenderer() : null;
+    } catch (e) { renderer = null; }
+    if (!renderer || typeof renderer.playersSeeMapAt !== "function") return new Set(list);
+    let seen = null;
+    try { seen = renderer.playersSeeMapAt(list.map((id) => ({ x: toks[id].x, y: toks[id].y }))); } catch (e) { seen = null; }
+    if (!Array.isArray(seen)) return new Set(list);
+    return new Set(list.filter((id, i) => seen[i]));
   }
   /** A report on what Atlas's windows look like to this plugin (views, store, canvas, viewport, the DOM
    *  around the canvas, floating cards) - copied to the clipboard, to paste to the developer. */
@@ -4760,23 +4798,31 @@ class AtlasLink {
   }
   /** Glow under each fighter (by who they are) on the GM's map; the turn ring on the players' window
    *  only when it's a hero's turn - never on enemies, allies or NPCs, so nothing is given away. */
+  /** On the players' window only (never on the GM's map): a glow under each fighter by who they
+   *  are, and the turn ring when it's a hero's turn. Only on tokens the players can see, so the
+   *  marks never give away where a hidden or unseen creature is. */
   updateMarkLayers(view, session, enc, tokensOf, cur) {
+    this.setLayer("glow", view, null); // (older versions drew it on the GM's map)
+    const pvs = this.playerViews();
+    let glowIds = null;
+    const colors = new Map();
     if (this.plugin.settings.atlasFactionGlow) {
-      const colors = new Map();
-      const ids = [];
+      glowIds = [];
       for (const c of enc.combatants) {
-        if (c.off) continue;
+        if (c.off || c.hidden) continue;
         const col = FACTION_COLORS[session.disp(c)] || FACTION_COLORS.neutral;
-        for (const id of tokensOf(c)) { colors.set(id, col); ids.push(id); }
+        for (const id of tokensOf(c)) { colors.set(id, col); glowIds.push(id); }
       }
-      this.setLayer("glow", view, ids, { cls: "ri-faction-glow", boxCls: "ri-faction-glows", colors, mul: 1.2, pad: 0 });
-    } else this.setLayer("glow", view, null);
+    }
     const heroTurn = !!cur && session.disp(cur) === "pc" && this.plugin.settings.atlasPlayerRing;
-    for (const pv of this.playerViews()) this.setLayer("player", pv, heroTurn ? tokensOf(cur) : null, { src: view });
+    for (const pv of pvs) {
+      this.setLayer("pglow", pv, glowIds, { src: view, player: true, seenOnly: true, cls: "ri-faction-glow", boxCls: "ri-faction-glows", colors, mul: 1.4, pad: 0 });
+      this.setLayer("player", pv, heroTurn ? tokensOf(cur) : null, { src: view, player: true, seenOnly: true });
+    }
   }
   clearMarkLayers(view) {
     this.setLayer("glow", view, null);
-    for (const pv of this.playerViews()) this.setLayer("player", pv, null);
+    for (const pv of this.playerViews()) { this.setLayer("player", pv, null); this.setLayer("pglow", pv, null); }
   }
   ringCanvas(view) {
     try {
@@ -4802,11 +4848,14 @@ class AtlasLink {
   }
   /** Keep the rings on their tokens while the map pans, zooms or the tokens move. */
   drawRings(view, r) {
-    const canvas = this.ringCanvas(view);
-    const vp = this.ringViewport(view);
+    const o0 = r.opts || {};
+    // the players' window: its own canvas, framed by the camera Atlas shows the players
+    const pf = o0.player ? this.playerFrame(view) : null;
+    const canvas = o0.player ? (pf && pf.canvas) : this.ringCanvas(view);
+    const vp = o0.player ? (pf && pf.cam) : this.ringViewport(view);
     const doc = (canvas && canvas.ownerDocument) || null;
     const rect = canvas ? canvas.getBoundingClientRect() : null;
-    const shown = !!(canvas && vp && rect && rect.width > 0 && rect.height > 0 && canvas.offsetParent !== null);
+    const shown = !!(canvas && vp && rect && rect.width > 0 && rect.height > 0 && (o0.player || canvas.offsetParent !== null));
     if (!shown) { if (r.box) r.box.style.display = "none"; return; }
     if (!r.box) {
       r.box = doc.createElement("div");
@@ -4845,15 +4894,32 @@ class AtlasLink {
     const st = ((o.src || view).atlasStore || view.atlasStore).getState();
     const toks = (st.objects && st.objects.tokens) || {};
     const grid = (st.grid && st.grid.size) || 70;
-    const scale = (vp.scale && vp.scale.x) || 1;
-    const cw = canvas.width && canvas.clientWidth ? canvas.clientWidth / (vp.screenWidth || canvas.clientWidth) : 1;
+    let scale, cw, toScreen;
+    if (o.player) {
+      // the camera's world area (width × height), fitted into the window and centred on it
+      const camW = Number(vp.width) > 0 ? Number(vp.width) : rect.width / (vp.scale || 1);
+      const camH = Number(vp.height) > 0 ? Number(vp.height) : rect.height / (vp.scale || 1);
+      scale = Math.min(rect.width / camW, rect.height / camH);
+      cw = 1;
+      toScreen = (x, y) => ({ x: rect.width / 2 + (x - vp.centerX) * scale, y: rect.height / 2 + (y - vp.centerY) * scale });
+    } else {
+      scale = (vp.scale && vp.scale.x) || 1;
+      cw = canvas.width && canvas.clientWidth ? canvas.clientWidth / (vp.screenWidth || canvas.clientWidth) : 1;
+      toScreen = (x, y) => (vp.toScreen ? vp.toScreen(x, y) : { x: (x - vp.left) * scale, y: (y - vp.top) * scale });
+    }
+    // marks for the players: only on tokens they can see (checked a few times a second)
+    if (o.seenOnly && o.src) {
+      const now = Date.now();
+      if (!r.seen || now - (r.seenAt || 0) > 250) { r.seen = this.tokensPlayersSee(o.src, r.ids); r.seenAt = now; }
+    }
     const keep = new Set();
     for (const id of r.ids) {
       const t = toks[id];
       if (!t || !Number.isFinite(t.x) || !Number.isFinite(t.y) || t.offMap === true) continue;
+      if (o.seenOnly && r.seen && !r.seen.has(id)) continue;
       const hp = ((t.resources || {}).hp || {}).current;
       if (hp !== undefined && hp <= 0) continue; // fallen: no ring
-      const p = vp.toScreen ? vp.toScreen(t.x, t.y) : { x: (t.x - vp.left) * scale, y: (t.y - vp.top) * scale };
+      const p = toScreen(t.x, t.y);
       const d = (Math.max(16, (Number(t.size) || 1) * grid * scale * cw) + (o.pad === undefined ? 10 : o.pad)) * (o.mul || 1);
       let m = r.marks.get(id);
       if (!m) { m = box.createDiv ? box.createDiv({ cls: o.cls || "ri-turn-ring" }) : box.appendChild(doc.createElement("div")); m.className = o.cls || "ri-turn-ring"; r.marks.set(id, m); }
@@ -6001,8 +6067,8 @@ class InitiativeSettingTab extends PluginSettingTab {
     toggle("Group the same creatures automatically", "Roll initiative from tokens selected on the map: every creature with two or more tokens fights as one group (one row with a shared HP pool), so even a whole map makes a short tracker. Groups you marked on the map stay as marked; player characters are never grouped. Off: unmarked tokens fight one by one.", "atlasAutoGroup");
     toggle("Ask when area damage hits your own side", "When several fighters lose HP on the map at once (for example a Fireball applied by Combat+ for Atlas VTT) and some of them are on the side of whoever's turn it is, or neutral NPCs, a window asks which of them really take it. The ones you untick get their HP back.", "askFriendlyFire");
     toggle("Mark whose turn it is", "A glowing ring around the token whose turn it is on the open Atlas map; on a group's turn, around every standing token of the group. It stays for the whole turn, and the tokens can still be selected and moved one by one.", "atlasTurnRing");
-    toggle("Glow around the tokens by who they are (experimental)", "While a fight runs, a thin soft band of colour around every fighter's token: heroes blue, enemies red, allies green, NPCs yellow. For now it only shows on your own map window, not on the players' view, so it is off by default.", "atlasFactionGlow");
-    toggle("Show the turn ring on the players' window (experimental)", "When it's a hero's turn, try to show the glowing ring around that hero's token on Atlas's player view. It never shows on enemies, allies or NPCs. This is still being worked on and may not show anything yet, so it is off by default.", "atlasPlayerRing");
+    toggle("Glow around the tokens on the players' window (experimental)", "While a fight runs, Atlas's player window shows a thin soft band of colour around every fighter's token: heroes blue, enemies red, allies green, NPCs yellow. Only on tokens the players can see (not hidden, not in fog or darkness); never on your own map.", "atlasFactionGlow");
+    toggle("Turn ring on the players' window (experimental)", "When it's a hero's turn, the glowing ring shows around that hero's token on Atlas's player window too. It never shows on enemies, allies or NPCs, and only where the players can see the token.", "atlasPlayerRing");
     toggle("Center the map on whose turn it is", "When the turn moves on, the open Atlas map pans to that creature's token, or to the middle of a group's tokens (the zoom stays as it is).", "atlasFollowTurn");
     toggle("Atlas \"Start fight\" starts Roll for Initiative", "When Atlas adds an encounter to its initiative tracker (Start fight / Add to initiative), the same fight starts here: rolled, in the sidebar and the Roll Initiative note. A single token added mid-fight joins the running fight.", "atlasStartsRoll");
     new Setting(containerEl)

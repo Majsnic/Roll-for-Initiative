@@ -2126,12 +2126,12 @@ button.ri-cond:hover {
 	box-sizing: border-box;
 	border-radius: 50%;
 	pointer-events: none;
-	/* clear over the token itself; the colour is a thin soft band that starts at the token's edge
-	   (the element is 1.2x the token, so the edge sits at about 83%) and fades out about 8px beyond it */
+	/* clear over the token itself; a bright band of colour right at the token's edge (the element
+	   is 1.4x the token, so the edge sits at about 71%) that fades out a little beyond it */
 	background: radial-gradient(circle closest-side,
-		transparent 79%,
-		color-mix(in srgb, var(--ri-mark, #eab308) 50%, transparent) 85%,
-		color-mix(in srgb, var(--ri-mark, #eab308) 18%, transparent) 93%,
+		transparent 64%,
+		color-mix(in srgb, var(--ri-mark, #eab308) 95%, transparent) 71%,
+		color-mix(in srgb, var(--ri-mark, #eab308) 55%, transparent) 82%,
 		transparent 100%);
 }
 

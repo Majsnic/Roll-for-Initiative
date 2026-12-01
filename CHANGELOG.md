@@ -1,10 +1,10 @@
 # Changelog
 
 ## 1.9.0 (in progress)
+- **Glow around the tokens on the players' window** (experimental): Atlas's player window (Atlas 0.21+) shows a band of colour around every fighter's token: heroes blue, enemies red, allies green, NPCs yellow. Never on the GM's map, and only on tokens the players can see (not hidden, not in fog or darkness), so nothing is given away. Settings → Atlas VTT.
+- **Turn ring on the players' window** (experimental): on a hero's turn the ring shows around that hero on the player window too; never on enemies, allies or NPCs, and only where the players can see the token. Settings → Atlas VTT.
 - **A hit on one token of a group is a hit on one creature.** 12 damage on a goblin token with 7 HP left kills that goblin; the other 5 don't spill onto the rest of the group (clicking the token in *Who takes the damage?*, or Damage on the bar with one token selected). A hit on the group's row, or on several of its tokens, still comes off the pool.
 - **Roll initiative from the map groups the same creatures automatically.** Select a whole map and press Roll initiative: every creature with two or more tokens fights as one group (one row, shared HP pool), so the tracker stays short. Groups you marked stay as marked; player characters and tokens without a statblock note are never grouped. Settings → Atlas VTT → *Group the same creatures automatically*.
-- **Glow around the tokens by who they are** (experimental, GM window): a soft band of colour around every fighter's token on the Atlas map: heroes blue, enemies red, allies green, NPCs yellow. Settings → Atlas VTT.
-- **Turn ring on the players' window** (experimental): on a hero's turn only, never on enemies, allies or NPCs. Settings → Atlas VTT.
 - The turn ring sits inside the map, so Atlas's own cards (Ctrl+hover statblock, menus) appear over it.
 - Damage on one token of a group: that token takes the hit, not a random one.
 - HP edited on a map token isn't overwritten before it's read back; overkill or over-healing on a group token moves the pool only by what the token really lost or gained.
