@@ -4551,6 +4551,8 @@ class AtlasLink {
     p.registerEvent(this.app.workspace.on("active-leaf-change", () => { for (const v of this.views.keys()) this.drawSelBar(v); }));
     p.registerEvent(this.app.workspace.on("resize", () => { for (const v of this.views.keys()) this.placeBar(v); }));
     p.registerEvent(this.app.workspace.on("roll-initiative:change", () => this.tick()));
+    // spells and attacks Combat+ for Atlas VTT casts at creatures (no area): watched, read only
+    p.registerInterval(window.setInterval(() => { try { this.watchCombatPlus(); } catch (e) { /* not ready */ } }, 300));
     p.register(() => this.detachAll());
   }
 
@@ -5564,6 +5566,85 @@ class AtlasLink {
     return true;
   }
 
+  /** New spells / attacks Combat+ cast at creatures (a bolt like Fire Bolt, or on a creature like
+   *  Shocking Grasp, or an animated weapon attack). When Combat+ doesn't roll them (a hero's, with its
+   *  rolling for NPCs only or off), they're gathered for a moment and the damage window opens. */
+  watchCombatPlus() {
+    const cp = this.combatPlus();
+    if (!cp || !Array.isArray(cp.effects)) return;
+    if (!this.cpSeen) { this.cpSeen = new WeakSet(); for (const e of cp.effects) if (e && typeof e === "object") this.cpSeen.add(e); return; }
+    for (const e of cp.effects) {
+      if (!e || typeof e !== "object" || this.cpSeen.has(e)) continue;
+      this.cpSeen.add(e);
+      if (!this.plugin.settings.areaDamage) continue;
+      if (!(e.bolt || e.on) || (e.lasting && !e.on)) continue; // areas come through Atlas's own areas
+      if (Number.isFinite(e.started) && Date.now() - e.started > 5000) continue;
+      (this.cpPending || (this.cpPending = [])).push(e);
+      if (this.cpTimer) clearTimeout(this.cpTimer);
+      this.cpTimer = setTimeout(() => { this.cpTimer = null; this.flushCombatPlus().catch((err) => console.warn("Roll for Initiative: Combat+ cast", err)); }, 700);
+    }
+  }
+  /** Is this a damage spell, a healing one, or neither (a buff)? From its spell note, else its name. */
+  spellKind(name) {
+    const n = String(name || "").replace(/^.*?:\s*/, "").trim();
+    const f = n ? this.app.metadataCache.getFirstLinkpathDest(n, "") : null;
+    if (f instanceof TFile) {
+      const sp = this.plugin.spellEffect(n, "");
+      return sp ? sp.kind : null; // a spell note with no damage: nothing to apply
+    }
+    return /heal|cure|regenerat|restor|léč/i.test(n) ? "healing" : "damage";
+  }
+  async flushCombatPlus() {
+    const list = (this.cpPending || []).splice(0);
+    if (!list.length) return false;
+    const cp = this.combatPlus();
+    const session = await this.plugin.syncSession();
+    if (!cp || !session || !session.isRunning()) return false;
+    const cur = session.enc.combatants.find((c) => c.current);
+    if (!cur) return false;
+    const heroTurn = session.disp(cur) === "pc";
+    const cs = cp.settings;
+    if (cs.rolling && (cs.rollWho !== "npcs" || !heroTurn)) return false; // Combat+ rolls these itself
+    const byName = new Map();
+    for (const e of list) (byName.get(e.name) || byName.set(e.name, []).get(e.name)).push(e);
+    for (const [name, effects] of byName) {
+      const kind = this.spellKind(name);
+      if (!kind) continue;
+      const hits = new Map();
+      let view = null;
+      for (const e of effects) {
+        const v = this.mapViews().find((x) => { try { return x.atlasStore.getState().mapPath === e.map; } catch (err) { return false; } }) || this.mapViews()[0];
+        if (!v) continue;
+        view = v;
+        const toks = (v.atlasStore.getState().objects || {}).tokens || {};
+        let tid = e.on && e.token ? e.token : null;
+        if (!tid && e.bolt && e.at && Number.isFinite(e.dir)) {
+          // a bolt: from the caster, this many feet that way; the token at its end is the target
+          const st = v.atlasStore.getState();
+          const cell = (st.grid && st.grid.size) || 70;
+          const ppf = cell / 5;
+          const end = { x: e.at.x + Math.cos(e.dir) * e.size * ppf, y: e.at.y + Math.sin(e.dir) * e.size * ppf };
+          let best = null, bd = Infinity;
+          for (const [id, t] of Object.entries(toks)) {
+            if (!t || t.offMap === true || !Number.isFinite(t.x)) continue;
+            const d = Math.hypot(t.x - end.x, t.y - end.y);
+            if (d < bd && d <= cell * Math.max(1, Number(t.size) || 1)) { bd = d; best = id; }
+          }
+          tid = best;
+        }
+        if (!tid) continue;
+        let c = null;
+        try { c = this.combatantOfToken(v, session, tid); } catch (err) { c = null; }
+        if (!c) continue;
+        if (!hits.has(c.name)) hits.set(c.name, { name: c.name, tokens: [] });
+        if (!hits.get(c.name).tokens.includes(tid)) hits.get(c.name).tokens.push(tid);
+      }
+      if (!hits.size) continue;
+      new AreaDamageModal(this.plugin, view, session, { spell: name, caster: cur.name, hits: [...hits.values()], heal: kind === "healing", noSave: true }).open();
+    }
+    return true;
+  }
+
   /** A token's current HP on any open map (undefined: not found / no HP). */
   tokenHpOf(id) {
     for (const v of this.mapViews()) {
@@ -5986,8 +6067,9 @@ class AreaDamageModal extends Modal {
     this.view = view;
     this.ref = { sourcePath: session.sourcePath, id: session.enc.id || "" };
     this.info = info;
-    this.ability = "dex";
+    this.ability = info.noSave || info.heal ? "none" : "dex";
     this.halfOnSave = true;
+    this.heal = !!info.heal;
     // one row per fighter; a group's row has one entry per token caught in the area
     this.rows = info.hits.map((h) => {
       const c = session.enc.combatants.find((x) => x.name === h.name);
@@ -6006,10 +6088,12 @@ class AreaDamageModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
     const { spell, caster } = this.info;
-    contentEl.createEl("h3", { text: `${spell || "Spell area"}: who takes the damage?` });
-    contentEl.createEl("p", { cls: "ri-area-sub", text: `${caster}'s turn · ${this.rows.reduce((a, r) => a + r.tokens.length, 0)} in the area` });
+    const n = this.rows.reduce((a, r) => a + r.tokens.length, 0);
+    contentEl.createEl("h3", { text: `${spell || "Spell area"}: ${this.heal ? "who gets the healing?" : "who takes the damage?"}` });
+    contentEl.createEl("p", { cls: "ri-area-sub", text: `${caster}'s turn · ${this.info.noSave ? `${n} target${n === 1 ? "" : "s"}` : `${n} in the area`}` });
     const top = contentEl.createDiv({ cls: "ri-area-top" });
-    top.createSpan({ text: "Damage" });
+    const mode = top.createEl("button", { cls: "ri-area-mode", text: this.heal ? "Healing" : "Damage", attr: { "aria-label": "Switch damage / healing" } });
+    mode.onclick = () => { this.heal = !this.heal; if (this.heal) this.ability = "none"; this.draw(); };
     this.amountEl = top.createEl("input", { type: "number", cls: "ri-area-amount", attr: { min: "0", placeholder: "rolled" } });
     if (this.amount !== undefined) this.amountEl.value = String(this.amount);
     this.amountEl.oninput = () => { this.amount = Number(this.amountEl.value); };
@@ -6017,7 +6101,8 @@ class AreaDamageModal extends Modal {
     for (const ab of ["none", ...ABILITIES]) { const o = sv.createEl("option", { text: ab === "none" ? "No save" : `${ab.toUpperCase()} save` }); o.value = ab; }
     sv.value = this.ability;
     sv.onchange = () => { this.ability = sv.value; this.draw(); };
-    if (this.ability !== "none") {
+    if (this.heal) sv.addClass("ri-hidden");
+    if (this.ability !== "none" && !this.heal) {
       top.createSpan({ text: "DC" });
       const dc = top.createEl("input", { type: "number", cls: "ri-area-dc", attr: { min: "1", placeholder: "DC" } });
       if (this.dc) dc.value = String(this.dc);
@@ -6041,7 +6126,8 @@ class AreaDamageModal extends Modal {
       else if (row.player && this.ability !== "none") left.createSpan({ cls: "ri-area-hint", text: "rolls their own save" });
       const seg = el.createDiv({ cls: "ri-area-seg" });
       const all = (o) => row.tokens.every((t) => t.outcome === o);
-      for (const [o, label] of [["full", "Full"], ["half", "Half"], ["none", "None"]]) {
+      const opts = this.heal ? [["full", "Heal"], ["none", "Not"]] : this.info.noSave && this.ability === "none" ? [["full", "Hit"], ["half", "Half"], ["none", "Miss"]] : [["full", "Full"], ["half", "Half"], ["none", "None"]];
+      for (const [o, label] of opts) {
         const b = seg.createEl("button", { text: label, cls: all(o) ? "is-active" : "" });
         b.onclick = () => { for (const t of row.tokens) t.outcome = o; this.draw(); };
       }
@@ -6077,7 +6163,7 @@ class AreaDamageModal extends Modal {
   }
   async apply() {
     const amount = Math.max(0, Math.round(Number(this.amountEl && this.amountEl.value)));
-    if (!amount) { new Notice("Type the damage that was rolled."); return; }
+    if (!amount) { new Notice(this.heal ? "Type the healing that was rolled." : "Type the damage that was rolled."); return; }
     this.close();
     const session = await this.plugin.findSession(this.ref);
     if (!session) return;
@@ -6087,6 +6173,13 @@ class AreaDamageModal extends Modal {
     for (const row of this.rows) {
       const c = session.enc.combatants.find((x) => x.name === row.name);
       if (!c) continue;
+      if (this.heal) {
+        const amt = row.tokens.some((t) => t.outcome !== "none") ? amount : 0;
+        if (!amt) continue;
+        await session.changeHp(c, amt, "heal");
+        done.push(`${row.name} +${amt}`);
+        continue;
+      }
       if (row.group) {
         // each goblin in the area loses its own share, never more than it has left
         const per = new Map();

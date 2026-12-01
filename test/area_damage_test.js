@@ -42,7 +42,7 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log("FAIL", m); } }
   const A = Object.create(AtlasLink.prototype);
   const cp = { settings: { rolling: true, rollWho: "npcs", areas: { m1: { effect: "e1" } } }, effects: [{ id: "e1", name: "Fireball", lasting: false }] };
   A.app = { plugins: { plugins: { "atlas-spell-effects": cp } } };
-  A.plugin = { settings: { areaDamage: true }, app: {}, syncSession: async () => s };
+  A.plugin = { settings: { areaDamage: true }, app: {}, syncSession: async () => s, findSession: async () => s, atlas: plugin.atlas };
   const view = { atlasStore: { getState: () => ({ objects: { measures: { m1: { shape: "circle" } }, tokens: {} } }) },
     serviceManager: { getRendererService: () => ({ getRenderer: () => ({ tokensInMeasure: () => ["g1", "b"] }) }) } };
   A.combatantOfToken = (v, ss, id) => (id === "b" ? cs[2] : cs[1]);
@@ -56,6 +56,37 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log("FAIL", m); } }
   ok(await A.onNewArea(view, "m1") === false, "Combat+ rolling for everyone: no window");
   cp.settings.rollWho = "npcs"; cp.effects[0].lasting = true;
   ok(await A.onNewArea(view, "m1") === false, "lasting spell: no window");
+  // Combat+ casts at creatures: Shocking Grasp on a goblin, a Fire Bolt at the bugbear
+  cs[0].current = true; cs[2].current = false; cp.settings.rollWho = "npcs";
+  const toks = { g1: { x: 100, y: 100, size: 1 }, b: { x: 400, y: 100, size: 1 }, luna: { x: 100, y: 300, size: 1 } };
+  const view2 = { atlasStore: { getState: () => ({ mapPath: "map", grid: { size: 70 }, objects: { tokens: toks } }) } };
+  A.mapViews = () => [view2];
+  A.combatantOfToken = (v, ss, id) => ({ g1: cs[1], b: cs[2], luna: cs[0] })[id];
+  A.spellKind = (n) => (/cure/i.test(n) ? "healing" : /shield/i.test(n) ? null : "damage");
+  ob.Modal.opened.length = 0;
+  A.cpPending = [
+    { name: "Shocking Grasp", on: true, token: "g1", map: "map", started: Date.now() },
+    { name: "Fire Bolt", bolt: true, at: { x: 100, y: 300 }, dir: Math.atan2(100 - 300, 400 - 100), size: Math.hypot(300, 200) / 14, map: "map", started: Date.now() },
+    { name: "Shield", on: true, token: "luna", map: "map", started: Date.now() },
+    { name: "Cure Wounds", on: true, token: "luna", map: "map", started: Date.now() },
+  ];
+  await A.flushCombatPlus();
+  const names = ob.Modal.opened.map((x) => `${x.info.spell}:${x.info.hits.map((h) => h.name)}:${x.info.heal ? "heal" : "dmg"}`);
+  ok(names.join("|") === "Shocking Grasp:Goblin A:dmg|Fire Bolt:Bugbear:dmg|Cure Wounds:Luna:heal", "casts at creatures open the window (Shield skipped): " + names.join("|"));
+  const heal = ob.Modal.opened[2];
+  ok(heal.ability === "none" && heal.heal, "healing: no save");
+  heal.amountEl = { value: "9" };
+  calls.length = 0;
+  await heal.apply();
+  ok(calls[0] && calls[0][0] === "Luna" && calls[0][1] === 9 && calls[0][2] === "heal", "Cure Wounds heals Luna 9");
+  // monster's turn: Combat+ rolls those itself
+  cs[0].current = false; cs[2].current = true;
+  ob.Modal.opened.length = 0;
+  A.cpPending = [{ name: "Shocking Grasp", on: true, token: "g1", map: "map", started: Date.now() }];
+  await A.flushCombatPlus();
+  ok(!ob.Modal.opened.length, "monster's turn: no window");
+  cs[2].current = false; cs[0].current = true;
+
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
