@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+
+- **Monsters' and NPCs' attacks are rolled again** (new setting *Roll monsters' and NPCs' attacks*, on by default): when a monster or NPC attacks through Combat+ for Atlas VTT, its attack (d20 + to-hit bonus from its statblock) is rolled against each target's AC. A hit takes the rolled damage, a natural 20 adds the damage dice again, a miss takes nothing and says so. Switch it off and every attack hits. Heroes' attacks are never rolled in the app: the player rolls at the table and types the damage.
+- A monster's or NPC's attack no longer opens the damage window: its statblock is now found from the map token, the fighter's link, its row, or its name ("Goblin Warrior A" → Goblin Warrior), so the damage is rolled and applied straight away. The window only opens for heroes' attacks, healing, and monster effects a hero has to save against.
+- Combat+'s targeting mode ends 0.1 s after the click (was 0.7 s).
 - **The window only asks where the table's dice matter:** a hero's attack or spell on monsters (the player's damage), a heal, or a monster's save effect that catches a hero (the player's save). A monster's plain hit, or a save only monsters make, lands straight away (damage rolled from the statblock, monsters' saves rolled); a hero hitting only their own side asks nothing.
 - Spells were skipped when another note of the same name (Combat+'s SRD copy) came first and had no *Damage / Effect*: every note of that name is checked now, and the spell text counts too ("takes 1d8 Lightning damage"). *Damage / Effect* words like Buff or Warding mean no damage.
 - After you click a target with a Combat+ attack or spell, its "click more targets" mode ends by itself when the damage window opens (no right-click needed), so the window can be used straight away. Several quick clicks (Magic Missile's darts) still all land first.

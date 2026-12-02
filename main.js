@@ -83,6 +83,7 @@ const DEFAULT_SETTINGS = {
   atlasTracker: false, // also fill Atlas's own initiative tracker
   askFriendlyFire: true, // several fighters hit on the map at once, some on the caster's side: ask
   areaDamage: true, // a spell area appears on the map nobody rolls for (a hero's spell): ask who takes it
+  rollNpcAttacks: true, // a monster's / NPC's attack from Combat+: roll it against each target's AC (players never roll in the app)
   atlasAutoGroup: true, // Roll initiative from map tokens: same creatures (not in a marked group) fight as one group
   atlasTurnRing: true, // ring around whose turn it is (all of a group's tokens) on the map
   atlasFactionGlow: false, // experimental, players' window only: soft glow around every fighter they can see (heroes blue, enemies red, allies green, NPCs yellow)
@@ -5581,7 +5582,7 @@ class AtlasLink {
       if (Number.isFinite(e.started) && Date.now() - e.started > 5000) continue;
       (this.cpPending || (this.cpPending = [])).push(e);
       if (this.cpTimer) clearTimeout(this.cpTimer);
-      this.cpTimer = setTimeout(() => { this.cpTimer = null; this.flushCombatPlus().catch((err) => console.warn("Roll for Initiative: Combat+ cast", err)); }, 700);
+      this.cpTimer = setTimeout(() => { this.cpTimer = null; this.flushCombatPlus().catch((err) => console.warn("Roll for Initiative: Combat+ cast", err)); }, 100);
     }
   }
   /** What the caster's action / spell does (from its token's statblock note and the spell note). */
@@ -5590,9 +5591,18 @@ class AtlasLink {
       const map = this.mapping(view, session);
       const tid = map.get(caster.name) || ((map.groups && map.groups.get(caster.name)) || [])[0];
       const tok = tid && ((view.atlasStore.getState().objects || {}).tokens || {})[tid];
-      let f = tok && tok.statblockPath ? this.app.vault.getAbstractFileByPath(tok.statblockPath) : null;
+      const byPath = (p) => {
+        if (!p) return null;
+        const q = String(p).replace(/^\/+/, "");
+        const a = this.app.vault.getAbstractFileByPath(q) || this.app.vault.getAbstractFileByPath(q.endsWith(".md") ? q : `${q}.md`);
+        return a instanceof TFile ? a : this.app.metadataCache.getFirstLinkpathDest(q.replace(/\.md$/, ""), session.sourcePath);
+      };
+      let f = tok ? byPath(tok.statblockPath) : null;
       if (!(f instanceof TFile)) f = this.plugin.atlasCardOf ? this.plugin.atlasCardOf(session, caster) : null;
-      if (!(f instanceof TFile) && caster.link) f = this.app.metadataCache.getFirstLinkpathDest(String(caster.link).replace(/\|.*$/, ""), session.sourcePath);
+      if (!(f instanceof TFile) && caster.link) f = byPath(String(caster.link).replace(/^\[\[|\]\]$/g, "").replace(/\|.*$/, ""));
+      if (!(f instanceof TFile)) { const r = session.r ? session.r(caster) : null; if (r && r.file instanceof TFile) f = r.file; }
+      // last: a monster note named like the row ("Goblin Warrior A", "Bandit 2" -> Goblin Warrior, Bandit)
+      if (!(f instanceof TFile)) f = byPath(String(caster.name).replace(/\s+(?:[A-Z]|\d+)$/, ""));
       return await actionInfo(this.app, f, name);
     } catch (e) { return {}; }
   }
@@ -5616,8 +5626,15 @@ class AtlasLink {
     else ask = hasSave && heroHit; // a monster: only when a hero has a save to roll
     if (!ask && info.casterIsPc) return false; // a hero hitting only their own side: nothing to ask
     const m = new AreaDamageModal(this.plugin, view, session, info);
-    if (ask || !act.formula || (hasSave && !act.dc)) { m.open(); return true; }
+    // a monster's / NPC's weapon or spell attack (no save): its attack roll decides who's hit
+    const attack = !info.casterIsPc && !hasSave && !info.heal && this.plugin.settings.rollNpcAttacks;
+    if (ask || !act.formula || (hasSave && !act.dc)) { if (attack && !ask) await m.rollAttacks(session); m.open(); return true; }
     // straight away: the monster's damage rolled, monsters' saves rolled, applied
+    if (attack) await m.rollAttacks(session);
+    if (attack && m.rows.every((r) => r.tokens.every((t) => t.outcome === "none"))) {
+      new Notice(`${info.caster}: ${info.spell || "attack"} missed ${[...new Set(m.missed)].join(", ")}`);
+      return true;
+    }
     await m.rollDamage();
     if (hasSave) await m.rollSaves();
     m.amountEl = { value: String(m.amount || 0) };
@@ -6191,6 +6208,10 @@ async function actionInfo(app, statblockFile, name) {
       if (ab && !out.ability) out.ability = ABS[ab[1].toLowerCase()];
     }
     if (/half as much|half damage|half the damage|Success:\s*Half/i.test(t)) out.half = true;
+    if (out.bonus === undefined) {
+      const ab = /Attack(?: Roll)?:?[_*\s]*([+-−]\s*\d+)/i.exec(t) || /([+-−]\s*\d+)\s*to hit/i.exec(t);
+      if (ab) out.bonus = Number(ab[1].replace("−", "-").replace(/\s+/g, ""));
+    }
     if (!out.formula) {
       const hit = /Hit:\s*(?:\d+\s*)?\(?\s*(\d+d\d+(?:\s*[+-]\s*\d+)?)\s*\)?\s*([A-Za-z]+)?/i.exec(t) || /(\d+d\d+(?:\s*[+-]\s*\d+)?)\s*\)?\s*([A-Za-z]+)?\s+damage/i.exec(t);
       if (hit) { out.formula = hit[1].replace(/\s+/g, ""); if (hit[2] && !/^(damage|plus)$/i.test(hit[2])) out.type = out.type || hit[2]; }
@@ -6203,6 +6224,7 @@ async function actionInfo(app, statblockFile, name) {
       for (const e of list) {
         if (!e || typeof e !== "object" || norm(e.name) !== want) continue;
         if (e.damage && !out.formula) { const f = String(e.damage).replace(/\s+/g, ""); if (/\d/.test(f)) out.formula = f; }
+        if (e.attack !== undefined && out.bonus === undefined) { const b = toInt(String(e.attack).replace("−", "-")); if (b !== undefined) out.bonus = b; }
         if (e.type && !out.type) out.type = String(e.type);
         readText(e.desc ?? e.description ?? e.text ?? (Array.isArray(e.entries) ? e.entries.join(" ") : ""));
       }
@@ -6262,6 +6284,40 @@ class AreaDamageModal extends Modal {
     if (!this.formula) return;
     const [v] = await this.plugin.rollMany([{ kind: this.heal ? "heal" : "damage", formula: this.formula, label: `${this.info.spell || "Damage"}${this.damageType ? ` (${this.damageType})` : ""}` }]);
     if (Number.isFinite(v)) { this.amount = v; if (this.amountEl) this.amountEl.value = String(v); }
+  }
+  /** A monster's / NPC's attack: d20 + bonus against each target token's AC. Natural 20 = critical. */
+  async rollAttacks(session) {
+    const bonus = Number((this.info.action || {}).bonus);
+    if (!Number.isFinite(bonus)) return false;
+    const reqs = [];
+    const slots = [];
+    for (const row of this.rows) {
+      const c = session ? session.enc.combatants.find((x) => x.name === row.name) : null;
+      const ac = c ? Number(session.stat(c).ac) : NaN;
+      for (const t of row.tokens) {
+        reqs.push({ kind: "attack", formula: `1d20${bonus ? signed(bonus) : ""}`, mod: bonus, label: `${this.info.caster}: ${this.info.spell || "attack"} vs ${row.name}${Number.isFinite(ac) ? ` (AC ${ac})` : ""}` });
+        slots.push({ t, ac, row });
+      }
+    }
+    if (!reqs.length) return false;
+    const vals = await this.plugin.rollMany(reqs);
+    let crit = false;
+    this.missed = [];
+    slots.forEach(({ t, ac, row }, i) => {
+      const total = Number(vals[i]);
+      const nat = total - bonus;
+      const hit = nat >= 20 || (nat > 1 && (!Number.isFinite(ac) || total >= ac));
+      t.roll = { total, attack: true, hit, crit: nat >= 20 };
+      t.outcome = !hit ? "none" : nat >= 20 ? "crit" : "full";
+      if (nat >= 20) crit = true;
+      if (!hit) this.missed.push(row.name);
+    });
+    if (crit) {
+      // the damage dice once more (not the bonus)
+      const dice = (this.formula.match(/\d*d\d+/gi) || []).join("+");
+      if (dice) { const [v] = await this.plugin.rollMany([{ kind: "damage", formula: dice, label: `${this.info.spell || "Attack"}: critical dice` }]); this.critExtra = Number.isFinite(v) ? v : 0; }
+    }
+    return true;
   }
   /** A player's own save roll typed in: saved or not, against the DC. */
   setPlayerSave(row, value) {
@@ -6324,12 +6380,12 @@ class AreaDamageModal extends Modal {
         inp.value = typed === "" ? "" : String(typed);
         inp.onchange = () => { this.setPlayerSave(row, inp.value); this.draw(); };
         if (rolls.length) left.createSpan({ cls: "ri-area-rolls", text: rolls[0].roll.saved ? "saved" : this.dc ? "failed" : "" });
-      } else if (rolls.length) left.createSpan({ cls: "ri-area-rolls", text: rolls.map((t) => `${t.roll.total}${t.roll.saved ? " ✓" : " ✗"}`).join(" · ") });
+      } else if (rolls.length) left.createSpan({ cls: "ri-area-rolls", text: rolls.map((t) => (t.roll.attack ? `${t.roll.total} ${t.roll.crit ? "crit" : t.roll.hit ? "hit" : "miss"}` : `${t.roll.total}${t.roll.saved ? " ✓" : " ✗"}`)).join(" · ") });
       const seg = el.createDiv({ cls: "ri-area-seg" });
       const all = (o) => row.tokens.every((t) => t.outcome === o);
       const opts = this.heal ? [["full", "Heal"], ["none", "Not"]] : this.info.noSave && this.ability === "none" ? [["full", "Hit"], ["half", "Half"], ["none", "Miss"]] : [["full", "Full"], ["half", "Half"], ["none", "None"]];
       for (const [o, label] of opts) {
-        const b = seg.createEl("button", { text: label, cls: all(o) ? "is-active" : "" });
+        const b = seg.createEl("button", { text: label, cls: all(o) || (o === "full" && row.tokens.every((t) => t.outcome === "crit")) ? "is-active" : "" });
         b.onclick = () => { for (const t of row.tokens) t.outcome = o; this.draw(); };
       }
     }
@@ -6369,7 +6425,7 @@ class AreaDamageModal extends Modal {
     const session = await this.plugin.findSession(this.ref);
     if (!session) return;
     const atlas = this.plugin.atlas;
-    const of = (o) => (o === "full" ? amount : o === "half" ? Math.floor(amount / 2) : 0);
+    const of = (o) => (o === "crit" ? amount + (this.critExtra || 0) : o === "full" ? amount : o === "half" ? Math.floor(amount / 2) : 0);
     const done = [];
     for (const row of this.rows) {
       const c = session.enc.combatants.find((x) => x.name === row.name);
@@ -6401,7 +6457,8 @@ class AreaDamageModal extends Modal {
         done.push(`${row.name} −${amt}`);
       }
     }
-    if (done.length) new Notice(`${this.info.spell || "Area"}: ${done.join(", ")}`);
+    const missed = [...new Set(this.missed || [])].map((n) => `${n} missed`);
+    if (done.length || missed.length) new Notice(`${this.info.spell || "Area"}: ${[...done, ...missed].join(", ")}`);
   }
   onClose() { this.contentEl.empty(); }
 }
@@ -6602,6 +6659,7 @@ class InitiativeSettingTab extends PluginSettingTab {
     toggle("Use Atlas's initiative tracker too", "Off (default): the fight runs in Roll for Initiative only, and Atlas's own tracker is left alone; HP and conditions still sync to the tokens. Start a fight by selecting tokens on the map and pressing Roll initiative on the bar. On: the order, turn and round are also written into Atlas's tracker.", "atlasTracker");
     toggle("Group the same creatures automatically", "Roll initiative from tokens selected on the map: every creature with two or more tokens fights as one group (one row with a shared HP pool), so even a whole map makes a short tracker. Groups you marked on the map stay as marked; player characters are never grouped. Off: unmarked tokens fight one by one.", "atlasAutoGroup");
     toggle("Damage from spell areas on the map", "When a spell's area lands on the Atlas map during a hero's turn and nothing rolls its damage (Combat+ for Atlas VTT rolling for NPCs only, or not rolling, or an area you draw yourself), a window lists everyone inside it: type the damage the player rolled, roll the monsters' saves, set Full / Half / None, Apply. Lasting spells (Spirit Guardians…) don't ask.", "areaDamage");
+    toggle("Roll monsters' and NPCs' attacks", "When a monster or NPC attacks a creature through Combat+ for Atlas VTT, roll its attack (d20 + its to-hit bonus) against each target's AC: a hit takes the rolled damage, a natural 20 adds the damage dice again, a miss takes nothing. Off: every attack hits. Heroes' attacks are never rolled here: the player rolls at the table and types the damage.", "rollNpcAttacks");
     toggle("Ask when area damage hits your own side", "When several fighters lose HP on the map at once (for example a Fireball applied by Combat+ for Atlas VTT) and some of them are on the side of whoever's turn it is, or neutral NPCs, a window asks which of them really take it. The ones you untick get their HP back.", "askFriendlyFire");
     toggle("Mark whose turn it is", "A glowing ring around the token whose turn it is on the open Atlas map; on a group's turn, around every standing token of the group. It stays for the whole turn, and the tokens can still be selected and moved one by one.", "atlasTurnRing");
     toggle("Glow around the tokens on the players' window (experimental)", "While a fight runs, Atlas's player window shows a thin soft band of colour around every fighter's token: heroes blue, enemies red, allies green, NPCs yellow. Only on tokens the players can see (not hidden, not in fog or darkness); never on your own map.", "atlasFactionGlow");
