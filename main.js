@@ -5563,8 +5563,7 @@ class AtlasLink {
     }
     if (!byName.size) return false;
     const action = await this.actionOf(view, session, cur, name);
-    new AreaDamageModal(this.plugin, view, session, { spell: name, caster: cur.name, casterIsPc: heroTurn, action, hits: [...byName.values()] }).open();
-    return true;
+    return this.damageFor(session, cur, { spell: name, caster: cur.name, casterIsPc: heroTurn, action, hits: [...byName.values()] }, view);
   }
 
   /** New spells / attacks Combat+ cast at creatures (a bolt like Fire Bolt, or on a creature like
@@ -5597,6 +5596,35 @@ class AtlasLink {
       return await actionInfo(this.app, f, name);
     } catch (e) { return {}; }
   }
+  /** Damage from a cast / attack that landed. The window only where the table's dice matter:
+   *  - a hero's attack or spell on monsters (the player's damage roll is typed in), or a heal;
+   *  - a monster's spell / ability with a save that catches a hero (the player says their save).
+   *  Anything else (a monster's plain hit, or a save only monsters make) is applied straight away:
+   *  its damage rolled from the statblock, monsters' saves rolled. If something's missing (no
+   *  damage dice, no DC) the window opens anyway. */
+  async damageFor(session, cur, info, view) {
+    const side = (c) => { const d = session.colour(c); return d === "pc" || d === "ally" ? "party" : d; };
+    const mine = side(cur);
+    const targets = info.hits.map((h) => session.enc.combatants.find((x) => x.name === h.name)).filter(Boolean);
+    if (!targets.length) return false;
+    const act = info.action || {};
+    const hasSave = !!act.ability && !info.heal;
+    const heroHit = targets.some((c) => session.disp(c) === "pc");
+    let ask;
+    if (info.heal) ask = true;
+    else if (info.casterIsPc) ask = targets.some((c) => side(c) !== mine); // a hero hitting monsters (not friends)
+    else ask = hasSave && heroHit; // a monster: only when a hero has a save to roll
+    if (!ask && info.casterIsPc) return false; // a hero hitting only their own side: nothing to ask
+    const m = new AreaDamageModal(this.plugin, view, session, info);
+    if (ask || !act.formula || (hasSave && !act.dc)) { m.open(); return true; }
+    // straight away: the monster's damage rolled, monsters' saves rolled, applied
+    await m.rollDamage();
+    if (hasSave) await m.rollSaves();
+    m.amountEl = { value: String(m.amount || 0) };
+    m.close = () => {};
+    await m.apply();
+    return true;
+  }
   /** End Combat+'s "click a target" mode (what its Esc / right-click does). */
   endCombatPlusTargeting(cp = this.combatPlus()) {
     try {
@@ -5606,15 +5634,35 @@ class AtlasLink {
     return false;
   }
   /** Is this a damage spell, a healing one, or neither (a buff)? From its spell note, else its name. */
-  spellKind(name) {
+  async spellKind(name) {
     const n = String(name || "").replace(/^.*?:\s*/, "").trim();
-    const f = n ? this.app.metadataCache.getFirstLinkpathDest(n, "") : null;
-    if (f instanceof TFile && this.isSpellNote(f)) {
-      const sp = this.plugin.spellEffect(n, "");
-      return sp ? sp.kind : null; // a spell note with no damage (Shield, Bless): nothing to apply
+    const files = n ? notesNamed(this.app, n) : [];
+    const spells = files.filter((f) => this.isSpellNote(f));
+    if (spells.length) {
+      // (several notes can share the name: your spell library's, Combat+'s SRD copy…) the one that says
+      for (const f of spells) {
+        const fm = (this.app.metadataCache.getFileCache(f) || {}).frontmatter || {};
+        const eff = fm["Damage / Effect"] ?? fm["Damage/Effect"] ?? fm.damage_effect;
+        if (eff) {
+          // "1d8 Lightning", "Fire": damage; "Healing": healing; "Buff", "Warding", "Control": nothing
+          const e = String(eff);
+          if (/heal|léč/i.test(e)) return "healing";
+          if (/\d+d\d+|\b(acid|bludgeoning|cold|fire|force|lightning|necrotic|piercing|poison|psychic|radiant|slashing|thunder)\b/i.test(e)) return "damage";
+          return null;
+        }
+      }
+      for (const f of spells) {
+        let t = "";
+        try { t = await this.app.vault.cachedRead(f); } catch (e) { t = ""; }
+        t = t.replace(/^---[\s\S]*?\n---/, "");
+        // dice and damage together ("takes 1d10 Fire damage"); a mention ("no damage from…") doesn't count
+        if (/\bregains?\b[^.]*\bhit points\b[^.]*\b\d+d\d+|\b\d+d\d+\b[^.]*\bhit points\b[^.]*\bregain/i.test(t)) return "healing";
+        if (/\b\d+d\d+\b[^.]{0,60}\bdamage\b/i.test(t)) return "damage";
+      }
+      return null; // a spell with no damage or healing (Shield, Bless): nothing to apply
     }
     // a weapon / item note (Rapier, Dagger), or no note at all: an attack, so damage
-    if (f instanceof TFile) return "damage";
+    if (files.length) return "damage";
     return /heal|cure|regenerat|restor|léč/i.test(n) ? "healing" : "damage";
   }
   /** A spell's note (not an item / weapon note): in the character sheet's spell library, or with
@@ -5646,7 +5694,7 @@ class AtlasLink {
     const byName = new Map();
     for (const e of list) (byName.get(e.name) || byName.set(e.name, []).get(e.name)).push(e);
     for (const [name, effects] of byName) {
-      const kind = this.spellKind(name);
+      const kind = await this.spellKind(name);
       if (!kind) continue;
       const hits = new Map();
       let view = null;
@@ -5679,7 +5727,7 @@ class AtlasLink {
       }
       if (!hits.size) continue;
       const action = await this.actionOf(view, session, cur, name);
-      new AreaDamageModal(this.plugin, view, session, { spell: name, caster: cur.name, casterIsPc: heroTurn, action, hits: [...hits.values()], heal: kind === "healing", noSave: !action.ability }).open();
+      await this.damageFor(session, cur, { spell: name, caster: cur.name, casterIsPc: heroTurn, action, hits: [...hits.values()], heal: kind === "healing", noSave: !action.ability }, view);
     }
     return true;
   }
@@ -6097,6 +6145,19 @@ class AtlasLink {
   }
 }
 
+/** Every note with this name (a spell can be in your library and in Combat+'s SRD folder): the
+ *  one Obsidian links to first, then the rest. */
+function notesNamed(app, name) {
+  const out = [];
+  const first = app.metadataCache.getFirstLinkpathDest(name, "");
+  if (first instanceof TFile) out.push(first);
+  try {
+    const low = String(name).toLowerCase();
+    for (const f of app.vault.getMarkdownFiles()) if (f !== first && String(f.basename).toLowerCase() === low) out.push(f);
+  } catch (e) { /* no vault list (tests) */ }
+  return out;
+}
+
 /** What a creature's action or spell does, read from its statblock note (the monster's note, or a
  *  hero's Atlas card note) and the spell's own note: the damage dice, the save (ability + DC) and
  *  whether a save halves it. Anything not found is left out. */
@@ -6152,9 +6213,8 @@ async function actionInfo(app, statblockFile, name) {
       if (dc) out.casterDc = dc;
     }
   }
-  // the spell's own note: its damage and its save
-  const sf = app.metadataCache.getFirstLinkpathDest(clean, "");
-  if (sf instanceof TFile) {
+  // the spell's own notes: their damage and their save (all notes of that name, the first that has it wins)
+  for (const sf of notesNamed(app, clean)) {
     const fm = (app.metadataCache.getFileCache(sf) || {}).frontmatter || {};
     const eff = fm["Damage / Effect"] ?? fm["Damage/Effect"] ?? fm.damage_effect;
     if (eff && !out.formula) { const m = /(\d+d\d+(?:\s*[+-]\s*\d+)?)\s*([A-Za-z]+)?/.exec(String(eff)); if (m) { out.formula = m[1].replace(/\s+/g, ""); if (m[2] && !/heal/i.test(m[2])) out.type = out.type || m[2]; } }

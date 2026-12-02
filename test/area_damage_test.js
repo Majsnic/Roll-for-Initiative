@@ -62,7 +62,7 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log("FAIL", m); } }
   const view2 = { atlasStore: { getState: () => ({ mapPath: "map", grid: { size: 70 }, objects: { tokens: toks } }) } };
   A.mapViews = () => [view2];
   A.combatantOfToken = (v, ss, id) => ({ g1: cs[1], b: cs[2], luna: cs[0] })[id];
-  A.spellKind = (n) => (/cure/i.test(n) ? "healing" : /shield/i.test(n) ? null : "damage");
+  A.spellKind = async (n) => (/cure/i.test(n) ? "healing" : /shield/i.test(n) ? null : "damage");
   ob.Modal.opened.length = 0;
   A.cpPending = [
     { name: "Shocking Grasp", on: true, token: "g1", map: "map", started: Date.now() },
@@ -89,6 +89,29 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log("FAIL", m); } }
   await A.flushCombatPlus();
   ok(!ob.Modal.opened.length, "monster's turn: no window");
   cs[2].current = false; cs[0].current = true;
+
+  // Combat+ rolling off: a monster's plain hit on a hero lands straight away; a save on a hero asks
+  cp.settings.rolling = false;
+  cs[0].current = false; cs[2].current = true; // the bugbear's turn
+  A.plugin.rollMany = async (r) => r.map(() => 9);
+  A.actionOf = async (v, ss, c, n) => (n === "Morningstar" ? { formula: "2d8+2" } : n === "Thunder Wave" ? { formula: "2d8", ability: "con", dc: 13, half: true } : {});
+  ob.Modal.opened.length = 0; calls.length = 0;
+  A.cpPending = [{ name: "Morningstar", bolt: true, at: { x: 400, y: 100 }, dir: Math.atan2(200, -300), size: Math.hypot(300, 200) / 14, map: "map", started: Date.now() }];
+  await A.flushCombatPlus();
+  ok(!ob.Modal.opened.length && calls.some((c) => c[0] === "Luna" && c[1] === 9), "monster's plain hit on Luna: no window, 9 damage applied " + JSON.stringify(calls));
+  calls.length = 0;
+  A.cpPending = [{ name: "Thunder Wave", on: true, token: "luna", map: "map", started: Date.now() }];
+  await A.flushCombatPlus();
+  ok(ob.Modal.opened.length === 1 && !calls.length, "monster's save spell on Luna: the window asks for her save");
+  ob.Modal.opened.length = 0;
+  A.cpPending = [{ name: "Thunder Wave", on: true, token: "g1", map: "map", started: Date.now() }];
+  await A.flushCombatPlus();
+  ok(!ob.Modal.opened.length && calls.some((c) => c[0] === "Goblin A"), "a save only a monster makes: rolled and applied, no window");
+  cs[2].current = false; cs[0].current = true; // Luna's turn
+  calls.length = 0; ob.Modal.opened.length = 0;
+  A.cpPending = [{ name: "Shocking Grasp", on: true, token: "luna", map: "map", started: Date.now() }];
+  await A.flushCombatPlus();
+  ok(!ob.Modal.opened.length && !calls.length, "a hero hitting only their own side: no window");
 
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
