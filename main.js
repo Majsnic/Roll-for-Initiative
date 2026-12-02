@@ -6301,6 +6301,31 @@ async function actionInfo(app, statblockFile, name) {
 
 /** A spell's area on the map: everyone in it, the damage the player rolled, saves (monsters'
  *  rolled here, players say theirs), Full / Half / None per creature, then Apply. */
+/** Put a damage window in the top right corner of the Atlas map's own pane (not over the sidebar);
+ *  kept there when the window resizes. No map open: the top right of the screen. */
+function placeOverMap(modal, plugin, view) {
+  const place = () => {
+    try {
+      const atlas = plugin.atlas;
+      const v = view && view.containerEl ? view : atlas && atlas.mapViews ? atlas.mapViews().find((x) => x.containerEl && x.containerEl.isShown && x.containerEl.isShown()) || atlas.mapViews()[0] : null;
+      const r = v && v.containerEl && v.containerEl.getBoundingClientRect();
+      if (!r || !r.width) return;
+      const header = v.containerEl.querySelector && v.containerEl.querySelector(".view-header");
+      const top = r.top + (header ? header.getBoundingClientRect().height : 0) + 12;
+      const right = Math.max(8, window.innerWidth - r.right + 16);
+      modal.modalEl.style.margin = `${Math.round(top)}px ${Math.round(right)}px 0 0`;
+      modal.modalEl.style.maxHeight = `${Math.max(200, Math.round(r.bottom - top - 16))}px`;
+      modal.modalEl.style.width = `min(440px, ${Math.max(260, Math.round(r.width - 32))}px)`;
+    } catch (e) { /* stays in the corner of the screen */ }
+  };
+  place();
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("resize", place);
+    const close = modal.onClose;
+    modal.onClose = function () { window.removeEventListener("resize", place); if (close) close.call(this); };
+  }
+}
+
 class AreaDamageModal extends Modal {
   constructor(plugin, view, session, info) {
     super(plugin.app);
@@ -6327,7 +6352,8 @@ class AreaDamageModal extends Modal {
   }
   onOpen() {
     this.modalEl.addClass("ri-area-modal");
-    this.containerEl.addClass("ri-corner-modal"); // top right, no dimming: the map stays in view
+    this.containerEl.addClass("ri-corner-modal"); // top right of the map, no dimming: the map stays in view
+    placeOverMap(this, this.plugin, this.view);
     this.draw();
     // a monster's (or NPC's) damage: rolled straight away from its dice; a hero's: the player rolls
     if (this.formula && !this.info.casterIsPc) this.rollDamage();
@@ -6530,7 +6556,8 @@ class FriendlyFireModal extends Modal {
   onOpen() {
     const { contentEl } = this;
     this.modalEl.addClass("ri-ff-modal");
-    this.containerEl.addClass("ri-corner-modal"); // top right, no dimming: the map stays in view
+    this.containerEl.addClass("ri-corner-modal"); // top right of the map, no dimming: the map stays in view
+    placeOverMap(this, this.plugin, this.view);
     contentEl.empty();
     contentEl.createEl("h3", { text: "Area damage hit your own side" });
     const total = this.rows.length;
