@@ -2191,3 +2191,22 @@ button.ri-cond:hover {
 .ri-area-seg button.is-active { background: var(--interactive-accent); color: var(--text-on-accent); }
 .ri-area-who input.ri-area-save { width: 92px; height: 26px; padding: 2px 6px; }
 .ri-area-top .ri-area-dice { font-variant-numeric: tabular-nums; }
+
+/* Damage windows: in the top right corner over the map, without dimming it, so the GM sees the
+   spell / attack animation while deciding (the map stays usable around the window) */
+.modal-container.ri-corner-modal {
+  pointer-events: none;
+  align-items: flex-start;
+  justify-content: flex-end;
+}
+.modal-container.ri-corner-modal .modal-bg {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+.modal-container.ri-corner-modal .modal {
+  pointer-events: auto;
+  margin: calc(var(--header-height, 40px) + 12px) 16px 0 0;
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100vh - var(--header-height, 40px) - 40px);
+  box-shadow: var(--shadow-l);
+}

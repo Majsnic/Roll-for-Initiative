@@ -6327,6 +6327,7 @@ class AreaDamageModal extends Modal {
   }
   onOpen() {
     this.modalEl.addClass("ri-area-modal");
+    this.containerEl.addClass("ri-corner-modal"); // top right, no dimming: the map stays in view
     this.draw();
     // a monster's (or NPC's) damage: rolled straight away from its dice; a hero's: the player rolls
     if (this.formula && !this.info.casterIsPc) this.rollDamage();
@@ -6529,6 +6530,7 @@ class FriendlyFireModal extends Modal {
   onOpen() {
     const { contentEl } = this;
     this.modalEl.addClass("ri-ff-modal");
+    this.containerEl.addClass("ri-corner-modal"); // top right, no dimming: the map stays in view
     contentEl.empty();
     contentEl.createEl("h3", { text: "Area damage hit your own side" });
     const total = this.rows.length;
