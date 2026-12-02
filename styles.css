@@ -2189,3 +2189,5 @@ button.ri-cond:hover {
 .ri-area-seg { display: inline-flex; gap: 2px; }
 .ri-area-seg button { padding: 2px 10px; }
 .ri-area-seg button.is-active { background: var(--interactive-accent); color: var(--text-on-accent); }
+.ri-area-who input.ri-area-save { width: 92px; height: 26px; padding: 2px 6px; }
+.ri-area-top .ri-area-dice { font-variant-numeric: tabular-nums; }

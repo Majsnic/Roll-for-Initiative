@@ -9,4 +9,4 @@ Modal.opened = [];
 class Notice { constructor(m) { notices.push(m); } }
 const stub = new Proxy({}, { get: (t, k) => k === "__esModule" ? false : (k in t ? t[k] : class {}) });
 const made = {};
-module.exports = new Proxy({ Modal, Notice, notices, Plugin: class extends Base {}, normalizePath: (p) => p, setIcon() {} }, { get: (t, k) => (k in t ? t[k] : (made[k] || (made[k] = class {}))) });
+module.exports = new Proxy({ Modal, Notice, notices, Plugin: class extends Base {}, normalizePath: (p) => p, setIcon() {}, parseYaml: (t) => JSON.parse(t) }, { get: (t, k) => (k in t ? t[k] : (made[k] || (made[k] = class {}))) });

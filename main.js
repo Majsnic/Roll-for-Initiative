@@ -5562,7 +5562,8 @@ class AtlasLink {
       byName.get(c.name).tokens.push(tid);
     }
     if (!byName.size) return false;
-    new AreaDamageModal(this.plugin, view, session, { spell: name, caster: cur.name, hits: [...byName.values()] }).open();
+    const action = await this.actionOf(view, session, cur, name);
+    new AreaDamageModal(this.plugin, view, session, { spell: name, caster: cur.name, casterIsPc: heroTurn, action, hits: [...byName.values()] }).open();
     return true;
   }
 
@@ -5583,6 +5584,18 @@ class AtlasLink {
       if (this.cpTimer) clearTimeout(this.cpTimer);
       this.cpTimer = setTimeout(() => { this.cpTimer = null; this.flushCombatPlus().catch((err) => console.warn("Roll for Initiative: Combat+ cast", err)); }, 700);
     }
+  }
+  /** What the caster's action / spell does (from its token's statblock note and the spell note). */
+  async actionOf(view, session, caster, name) {
+    try {
+      const map = this.mapping(view, session);
+      const tid = map.get(caster.name) || ((map.groups && map.groups.get(caster.name)) || [])[0];
+      const tok = tid && ((view.atlasStore.getState().objects || {}).tokens || {})[tid];
+      let f = tok && tok.statblockPath ? this.app.vault.getAbstractFileByPath(tok.statblockPath) : null;
+      if (!(f instanceof TFile)) f = this.plugin.atlasCardOf ? this.plugin.atlasCardOf(session, caster) : null;
+      if (!(f instanceof TFile) && caster.link) f = this.app.metadataCache.getFirstLinkpathDest(String(caster.link).replace(/\|.*$/, ""), session.sourcePath);
+      return await actionInfo(this.app, f, name);
+    } catch (e) { return {}; }
   }
   /** Is this a damage spell, a healing one, or neither (a buff)? From its spell note, else its name. */
   spellKind(name) {
@@ -5653,7 +5666,8 @@ class AtlasLink {
         if (!hits.get(c.name).tokens.includes(tid)) hits.get(c.name).tokens.push(tid);
       }
       if (!hits.size) continue;
-      new AreaDamageModal(this.plugin, view, session, { spell: name, caster: cur.name, hits: [...hits.values()], heal: kind === "healing", noSave: true }).open();
+      const action = await this.actionOf(view, session, cur, name);
+      new AreaDamageModal(this.plugin, view, session, { spell: name, caster: cur.name, casterIsPc: heroTurn, action, hits: [...hits.values()], heal: kind === "healing", noSave: !action.ability }).open();
     }
     return true;
   }
@@ -6071,6 +6085,75 @@ class AtlasLink {
   }
 }
 
+/** What a creature's action or spell does, read from its statblock note (the monster's note, or a
+ *  hero's Atlas card note) and the spell's own note: the damage dice, the save (ability + DC) and
+ *  whether a save halves it. Anything not found is left out. */
+async function actionInfo(app, statblockFile, name) {
+  const out = {};
+  const clean = String(name || "").replace(/^.*?:\s*/, "").replace(/\s*\(.*?\)\s*$/, "").trim();
+  if (!clean) return out;
+  const norm = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const want = norm(clean);
+  let obj = null;
+  if (statblockFile instanceof TFile) {
+    try {
+      const text = await app.vault.cachedRead(statblockFile);
+      const body = extractStatblock(text);
+      if (body !== null) { try { obj = parseYaml(body); } catch (e) { obj = null; } if (!obj || typeof obj !== "object") obj = looseYaml(body); }
+    } catch (e) { obj = null; }
+    if (!obj) obj = (app.metadataCache.getFileCache(statblockFile) || {}).frontmatter || null;
+  }
+  const ABS = { str: "str", strength: "str", dex: "dex", dexterity: "dex", con: "con", constitution: "con", int: "int", intelligence: "int", wis: "wis", wisdom: "wis", cha: "cha", charisma: "cha" };
+  const readText = (t) => {
+    t = String(t || "");
+    const sv = /\bDC\s*(\d+)\s+(Strength|Dexterity|Constitution|Intelligence|Wisdom|Charisma|Str|Dex|Con|Int|Wis|Cha)\b/i.exec(t)
+      || /\b(Strength|Dexterity|Constitution|Intelligence|Wisdom|Charisma)\s+Saving Throw:?\s*DC\s*(\d+)/i.exec(t);
+    if (sv) {
+      const a = /^\d+$/.test(sv[1]) ? sv[2] : sv[1];
+      const dc = /^\d+$/.test(sv[1]) ? sv[1] : sv[2];
+      out.ability = out.ability || ABS[a.toLowerCase()];
+      out.dc = out.dc || Number(dc);
+    } else {
+      const ab = /\b(Strength|Dexterity|Constitution|Intelligence|Wisdom|Charisma)\s+saving throw/i.exec(t);
+      if (ab && !out.ability) out.ability = ABS[ab[1].toLowerCase()];
+    }
+    if (/half as much|half damage|half the damage|Success:\s*Half/i.test(t)) out.half = true;
+    if (!out.formula) {
+      const hit = /Hit:\s*(?:\d+\s*)?\(?\s*(\d+d\d+(?:\s*[+-]\s*\d+)?)\s*\)?\s*([A-Za-z]+)?/i.exec(t) || /(\d+d\d+(?:\s*[+-]\s*\d+)?)\s*\)?\s*([A-Za-z]+)?\s+damage/i.exec(t);
+      if (hit) { out.formula = hit[1].replace(/\s+/g, ""); if (hit[2] && !/^(damage|plus)$/i.test(hit[2])) out.type = out.type || hit[2]; }
+    }
+  };
+  if (obj && typeof obj === "object") {
+    const lists = ["actions", "bonus_actions", "reactions", "legendary_actions", "traits", "spells", "mythic_actions", "lair_actions"];
+    for (const key of lists) {
+      const list = Array.isArray(obj[key]) ? obj[key] : [];
+      for (const e of list) {
+        if (!e || typeof e !== "object" || norm(e.name) !== want) continue;
+        if (e.damage && !out.formula) { const f = String(e.damage).replace(/\s+/g, ""); if (/\d/.test(f)) out.formula = f; }
+        if (e.type && !out.type) out.type = String(e.type);
+        readText(e.desc ?? e.description ?? e.text ?? (Array.isArray(e.entries) ? e.entries.join(" ") : ""));
+      }
+    }
+    // a spellcaster's DC for its spells
+    if (!out.dc) {
+      const dc = toInt(obj.spell_save_dc) ?? (() => { const m = /spell save DC\s*(\d+)/i.exec(JSON.stringify(obj)); return m ? Number(m[1]) : undefined; })();
+      if (dc) out.casterDc = dc;
+    }
+  }
+  // the spell's own note: its damage and its save
+  const sf = app.metadataCache.getFirstLinkpathDest(clean, "");
+  if (sf instanceof TFile) {
+    const fm = (app.metadataCache.getFileCache(sf) || {}).frontmatter || {};
+    const eff = fm["Damage / Effect"] ?? fm["Damage/Effect"] ?? fm.damage_effect;
+    if (eff && !out.formula) { const m = /(\d+d\d+(?:\s*[+-]\s*\d+)?)\s*([A-Za-z]+)?/.exec(String(eff)); if (m) { out.formula = m[1].replace(/\s+/g, ""); if (m[2] && !/heal/i.test(m[2])) out.type = out.type || m[2]; } }
+    const saveProp = fm.Save ?? fm.save ?? fm["Saving Throw"];
+    if (saveProp && !out.ability) { const a = /(Strength|Dexterity|Constitution|Intelligence|Wisdom|Charisma|STR|DEX|CON|INT|WIS|CHA)/i.exec(String(saveProp)); if (a) out.ability = ABS[a[1].toLowerCase()]; }
+    try { readText(await app.vault.cachedRead(sf)); } catch (e) { /* unreadable */ }
+  }
+  if (!out.dc && out.ability && out.casterDc) out.dc = out.casterDc;
+  return out;
+}
+
 /** A spell's area on the map: everyone in it, the damage the player rolled, saves (monsters'
  *  rolled here, players say theirs), Full / Half / None per creature, then Apply. */
 class AreaDamageModal extends Modal {
@@ -6080,9 +6163,13 @@ class AreaDamageModal extends Modal {
     this.view = view;
     this.ref = { sourcePath: session.sourcePath, id: session.enc.id || "" };
     this.info = info;
-    this.ability = info.noSave || info.heal ? "none" : "dex";
-    this.halfOnSave = true;
+    const act = info.action || {};
+    this.ability = info.heal ? "none" : act.ability || (info.noSave ? "none" : "dex");
+    this.dc = act.dc || undefined;
+    this.halfOnSave = act.half !== undefined ? !!act.half : !info.noSave;
     this.heal = !!info.heal;
+    this.formula = act.formula || "";
+    this.damageType = act.type || "";
     // one row per fighter; a group's row has one entry per token caught in the area
     this.rows = info.hits.map((h) => {
       const c = session.enc.combatants.find((x) => x.name === h.name);
@@ -6096,6 +6183,24 @@ class AreaDamageModal extends Modal {
   onOpen() {
     this.modalEl.addClass("ri-area-modal");
     this.draw();
+    // a monster's (or NPC's) damage: rolled straight away from its dice; a hero's: the player rolls
+    if (this.formula && !this.info.casterIsPc) this.rollDamage();
+  }
+  async rollDamage() {
+    if (!this.formula) return;
+    const [v] = await this.plugin.rollMany([{ kind: this.heal ? "heal" : "damage", formula: this.formula, label: `${this.info.spell || "Damage"}${this.damageType ? ` (${this.damageType})` : ""}` }]);
+    if (Number.isFinite(v)) { this.amount = v; if (this.amountEl) this.amountEl.value = String(v); }
+  }
+  /** A player's own save roll typed in: saved or not, against the DC. */
+  setPlayerSave(row, value) {
+    const v = Number(value);
+    for (const t of row.tokens) {
+      if (!Number.isFinite(v) || value === "") { t.roll = null; continue; }
+      const dc = Number(this.dc);
+      const saved = dc ? v >= dc : false;
+      t.roll = { total: v, saved, typed: true };
+      if (dc) t.outcome = saved ? (this.halfOnSave ? "half" : "none") : "full";
+    }
   }
   draw() {
     const { contentEl } = this;
@@ -6110,6 +6215,10 @@ class AreaDamageModal extends Modal {
     this.amountEl = top.createEl("input", { type: "number", cls: "ri-area-amount", attr: { min: "0", placeholder: "rolled" } });
     if (this.amount !== undefined) this.amountEl.value = String(this.amount);
     this.amountEl.oninput = () => { this.amount = Number(this.amountEl.value); };
+    if (this.formula) {
+      const rb = top.createEl("button", { cls: "ri-area-dice", text: `${this.info.casterIsPc ? "or roll" : "Reroll"} ${this.formula}${this.damageType ? ` ${this.damageType}` : ""}` });
+      rb.onclick = () => this.rollDamage();
+    }
     const sv = top.createEl("select", { cls: "dropdown ri-area-ability" });
     for (const ab of ["none", ...ABILITIES]) { const o = sv.createEl("option", { text: ab === "none" ? "No save" : `${ab.toUpperCase()} save` }); o.value = ab; }
     sv.value = this.ability;
@@ -6120,6 +6229,7 @@ class AreaDamageModal extends Modal {
       const dc = top.createEl("input", { type: "number", cls: "ri-area-dc", attr: { min: "1", placeholder: "DC" } });
       if (this.dc) dc.value = String(this.dc);
       dc.oninput = () => { this.dc = Number(dc.value); };
+      dc.onchange = () => { for (const row of this.rows) if (row.player && row.tokens[0].roll && row.tokens[0].roll.typed) this.setPlayerSave(row, row.tokens[0].roll.total); this.draw(); };
       const half = top.createEl("label", { cls: "ri-area-half" });
       const hb = half.createEl("input", { type: "checkbox" });
       hb.checked = this.halfOnSave;
@@ -6135,8 +6245,14 @@ class AreaDamageModal extends Modal {
       left.createSpan({ cls: "ri-area-name", text: row.name });
       if (row.group) left.createSpan({ cls: "ri-area-count", text: `${row.tokens.length} in the area` });
       const rolls = row.tokens.filter((t) => t.roll);
-      if (rolls.length) left.createSpan({ cls: "ri-area-rolls", text: rolls.map((t) => `${t.roll.total}${t.roll.saved ? " ✓" : " ✗"}`).join(" · ") });
-      else if (row.player && this.ability !== "none") left.createSpan({ cls: "ri-area-hint", text: "rolls their own save" });
+      if (row.player && this.ability !== "none" && !this.heal) {
+        // the player rolls their save at the table and says the total
+        const inp = left.createEl("input", { type: "number", cls: "ri-area-save", attr: { placeholder: `${this.ability.toUpperCase()} save`, "aria-label": `${row.name}'s save roll` } });
+        const typed = row.tokens[0].roll && row.tokens[0].roll.typed ? row.tokens[0].roll.total : "";
+        inp.value = typed === "" ? "" : String(typed);
+        inp.onchange = () => { this.setPlayerSave(row, inp.value); this.draw(); };
+        if (rolls.length) left.createSpan({ cls: "ri-area-rolls", text: rolls[0].roll.saved ? "saved" : this.dc ? "failed" : "" });
+      } else if (rolls.length) left.createSpan({ cls: "ri-area-rolls", text: rolls.map((t) => `${t.roll.total}${t.roll.saved ? " ✓" : " ✗"}`).join(" · ") });
       const seg = el.createDiv({ cls: "ri-area-seg" });
       const all = (o) => row.tokens.every((t) => t.outcome === o);
       const opts = this.heal ? [["full", "Heal"], ["none", "Not"]] : this.info.noSave && this.ability === "none" ? [["full", "Hit"], ["half", "Half"], ["none", "Miss"]] : [["full", "Full"], ["half", "Half"], ["none", "None"]];
@@ -7716,7 +7832,7 @@ module.exports._internals = {
   difficulty, sheetApplyDamage, sheetApplyHeal, sheetDeathSave, damageMonster, healMonster,
   findBlock, concentrationDc, Session, SheetBridge, CreatureResolver, StatblockView, setAtlasCounter, spreadGroupHp, DamageTargetModal,
   parseEncounterCreature, parseEncounterSpec, isNpcNote, quoteLinks, serializeEncounterSpec, difficultyWord,
-  atlasEncounterToSpec, matchSheet, imageBaseName, AtlasLink, FriendlyFireModal, AreaDamageModal, saveFrom,
+  atlasEncounterToSpec, matchSheet, imageBaseName, AtlasLink, FriendlyFireModal, AreaDamageModal, saveFrom, actionInfo,
   SYSTEMS, CyberBridge, cpredHit, cpredWoundConditions, cpredDeathSave, statsFromCyberpunk, cpredInitMod,
   groupAlive, groupAreaHp, groupChunks, specAddText, folderPath, renderPlayerView, PlayerScreenChild, CombatWizardModal, DamageTargetModal, damageTargets, diceRollContext, conSaveFrom, concentrationCond, hpBand,
 };
