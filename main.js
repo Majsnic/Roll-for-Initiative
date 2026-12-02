@@ -5597,6 +5597,14 @@ class AtlasLink {
       return await actionInfo(this.app, f, name);
     } catch (e) { return {}; }
   }
+  /** End Combat+'s "click a target" mode (what its Esc / right-click does). */
+  endCombatPlusTargeting(cp = this.combatPlus()) {
+    try {
+      const pl = cp && cp.placing;
+      if (pl && typeof pl.stop === "function") { pl.stop(); return true; }
+    } catch (e) { /* Combat+ changed: leave it */ }
+    return false;
+  }
   /** Is this a damage spell, a healing one, or neither (a buff)? From its spell note, else its name. */
   spellKind(name) {
     const n = String(name || "").replace(/^.*?:\s*/, "").trim();
@@ -5631,6 +5639,10 @@ class AtlasLink {
     const heroTurn = session.disp(cur) === "pc";
     const cs = cp.settings;
     if (cs.rolling && (cs.rollWho !== "npcs" || !heroTurn)) return false; // Combat+ rolls these itself
+    // Combat+ stays in "click more targets" until a right-click or Esc, and while it does it eats
+    // the clicks over the map, so our window couldn't be used: end it, the same as pressing Esc
+    // (several quick clicks, a Magic Missile's darts, all land first: we wait until they stop)
+    this.endCombatPlusTargeting(cp);
     const byName = new Map();
     for (const e of list) (byName.get(e.name) || byName.set(e.name, []).get(e.name)).push(e);
     for (const [name, effects] of byName) {

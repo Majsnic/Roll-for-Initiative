@@ -70,7 +70,10 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log("FAIL", m); } }
     { name: "Shield", on: true, token: "luna", map: "map", started: Date.now() },
     { name: "Cure Wounds", on: true, token: "luna", map: "map", started: Date.now() },
   ];
+  let stopped = 0;
+  cp.placing = { stop: () => { stopped++; cp.placing = null; } };
   await A.flushCombatPlus();
+  ok(stopped === 1 && !cp.placing, "Combat+'s click-a-target mode is ended before the window opens");
   const names = ob.Modal.opened.map((x) => `${x.info.spell}:${x.info.hits.map((h) => h.name)}:${x.info.heal ? "heal" : "dmg"}`);
   ok(names.join("|") === "Shocking Grasp:Goblin A:dmg|Fire Bolt:Bugbear:dmg|Cure Wounds:Luna:heal", "casts at creatures open the window (Shield skipped): " + names.join("|"));
   const heal = ob.Modal.opened[2];
