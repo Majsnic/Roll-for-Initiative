@@ -67,6 +67,15 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log("FAIL", m); } }
   ok(b && b.bonus === 5, "hero field attack +5: " + JSON.stringify(b));
   const a = await actionInfo(app, file, "Scimitar");
   ok(a && a.bonus === 4 && a.formula === "1d6+2", "Scimitar: +4 to hit, 1d6+2: " + JSON.stringify(a));
+  // who attacked: the clicked statblock's token, else a bolt's start, else whose turn it is
+  const view = { atlasStore: { getState: () => ({ objects: { tokens: { g: { x: 100, y: 100 }, l: { x: 300, y: 100 } } } }) } };
+  A.combatantOfToken = (v, ss, id) => (id === "g" ? cs[0] : cs[1]);
+  const now = Date.now();
+  A.cpCaster = { id: "g", at: now - 3000 };
+  ok(A.casterOf(view, s, [{ started: now, on: true }], cs[1]).c === cs[0], "clicked goblin's statblock on Luna's turn: the goblin attacks");
+  A.cpCaster = null;
+  ok(A.casterOf(view, s, [{ started: now, bolt: true, at: { x: 102, y: 99 } }], cs[1]).c === cs[0], "a bolt from the goblin's spot: the goblin");
+  ok(A.casterOf(view, s, [{ started: now, on: true }], cs[1]).c === cs[1], "nothing known: whose turn it is");
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();

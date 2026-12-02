@@ -4554,6 +4554,11 @@ class AtlasLink {
     p.registerEvent(this.app.workspace.on("roll-initiative:change", () => this.tick()));
     // spells and attacks Combat+ for Atlas VTT casts at creatures (no area): watched, read only
     p.registerInterval(window.setInterval(() => { try { this.watchCombatPlus(); } catch (e) { /* not ready */ } }, 300));
+    // who attacks: the creature whose statblock button was clicked (window capture runs before Combat+'s
+    // own handler; we only look, the click goes on to Combat+ untouched)
+    const press = (e) => { try { this.noteCaster(e); } catch (err) { /* not ours */ } };
+    window.addEventListener("pointerdown", press, true);
+    p.register(() => window.removeEventListener("pointerdown", press, true));
     p.register(() => this.detachAll());
   }
 
@@ -5585,11 +5590,43 @@ class AtlasLink {
       this.cpTimer = setTimeout(() => { this.cpTimer = null; this.flushCombatPlus().catch((err) => console.warn("Roll for Initiative: Combat+ cast", err)); }, 100);
     }
   }
+  /** A click on a statblock's action / spell button: remember whose statblock it was (Combat+ reads the same). */
+  noteCaster(e) {
+    if (e.button !== 0) return;
+    const cp = this.combatPlus();
+    if (!cp || typeof cp.tokenOfStatblock !== "function") return;
+    const t = e.target;
+    if (!t || typeof t.closest !== "function") return;
+    const sb = t.closest('.atlas-statblock, .atlas-sb-sheet, .atlas-statblock-preview-window, [class*="statblock"]');
+    if (!sb) return;
+    const hit = cp.tokenOfStatblock(sb);
+    if (hit && hit.id) this.cpCaster = { id: hit.id, at: Date.now() };
+  }
+  /** The fighter who cast these Combat+ effects: the token whose statblock was clicked, else the token
+   *  a bolt starts from, else whoever's turn it is. */
+  casterOf(view, session, effects, cur) {
+    const toks = ((view && view.atlasStore.getState().objects) || {}).tokens || {};
+    const by = (tid) => { try { return tid && toks[tid] ? this.combatantOfToken(view, session, tid) : null; } catch (e) { return null; } };
+    const first = Math.min(...effects.map((e) => (Number.isFinite(e.started) ? e.started : Date.now())));
+    const n = this.cpCaster;
+    if (n && first - n.at < 120000 && first >= n.at - 1000) { const c = by(n.id); if (c) return { c, tid: n.id }; }
+    for (const e of effects) {
+      if (!e.bolt || !e.at) continue;
+      let best = null, bd = Infinity;
+      for (const [id, t] of Object.entries(toks)) {
+        if (!t || t.offMap === true || !Number.isFinite(t.x)) continue;
+        const d = Math.hypot(t.x - e.at.x, t.y - e.at.y);
+        if (d < bd) { bd = d; best = id; }
+      }
+      if (best && bd < 40) { const c = by(best); if (c) return { c, tid: best }; }
+    }
+    return { c: cur, tid: null };
+  }
   /** What the caster's action / spell does (from its token's statblock note and the spell note). */
-  async actionOf(view, session, caster, name) {
+  async actionOf(view, session, caster, name, knownTid) {
     try {
       const map = this.mapping(view, session);
-      const tid = map.get(caster.name) || ((map.groups && map.groups.get(caster.name)) || [])[0];
+      const tid = knownTid || map.get(caster.name) || ((map.groups && map.groups.get(caster.name)) || [])[0];
       const tok = tid && ((view.atlasStore.getState().objects || {}).tokens || {})[tid];
       const byPath = (p) => {
         if (!p) return null;
@@ -5628,6 +5665,7 @@ class AtlasLink {
     const m = new AreaDamageModal(this.plugin, view, session, info);
     // a monster's / NPC's weapon or spell attack (no save): its attack roll decides who's hit
     const attack = !info.casterIsPc && !hasSave && !info.heal && this.plugin.settings.rollNpcAttacks;
+    if (!ask && !info.casterIsPc) console.info("Roll for Initiative: window opened for", info.caster, info.spell, !act.formula ? "- no damage dice found in its statblock" : "- no save DC found", act);
     if (ask || !act.formula || (hasSave && !act.dc)) { if (attack && !ask) await m.rollAttacks(session); m.open(); return true; }
     // straight away: the monster's damage rolled, monsters' saves rolled, applied
     if (attack) await m.rollAttacks(session);
@@ -5701,9 +5739,7 @@ class AtlasLink {
     if (!cp || !session || !session.isRunning()) return false;
     const cur = session.enc.combatants.find((c) => c.current);
     if (!cur) return false;
-    const heroTurn = session.disp(cur) === "pc";
     const cs = cp.settings;
-    if (cs.rolling && (cs.rollWho !== "npcs" || !heroTurn)) return false; // Combat+ rolls these itself
     // Combat+ stays in "click more targets" until a right-click or Esc, and while it does it eats
     // the clicks over the map, so our window couldn't be used: end it, the same as pressing Esc
     // (several quick clicks, a Magic Missile's darts, all land first: we wait until they stop)
@@ -5743,8 +5779,12 @@ class AtlasLink {
         if (!hits.get(c.name).tokens.includes(tid)) hits.get(c.name).tokens.push(tid);
       }
       if (!hits.size) continue;
-      const action = await this.actionOf(view, session, cur, name);
-      await this.damageFor(session, cur, { spell: name, caster: cur.name, casterIsPc: heroTurn, action, hits: [...hits.values()], heal: kind === "healing", noSave: !action.ability }, view);
+      const who = this.casterOf(view, session, effects, cur);
+      const caster = who.c;
+      const heroCast = session.disp(caster) === "pc";
+      if (cs.rolling && (cs.rollWho !== "npcs" || !heroCast)) continue; // Combat+ rolls these itself
+      const action = await this.actionOf(view, session, caster, name, who.tid);
+      await this.damageFor(session, caster, { spell: name, caster: caster.name, casterIsPc: heroCast, action, hits: [...hits.values()], heal: kind === "healing", noSave: !action.ability }, view);
     }
     return true;
   }
