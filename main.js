@@ -5966,7 +5966,15 @@ class AtlasLink {
         // taken over a moment later) - writing the tracker's number over it would undo the edit
         const seenHp = this.pushed.get(id);
         const mapEdited = !!seenHp && hp.current !== undefined && hp.current !== seenHp.hp;
+        // HP just typed on the token of a hero whose sheet hasn't been read back yet: the token is right
+        const hold = this.mapHold && this.mapHold.get(id);
+        let held = false;
+        if (hold) {
+          if (Date.now() > hold.until || s.hp === hold.hp || s.hp !== hold.from) this.mapHold.delete(id);
+          else held = true;
+        }
         if (mapEdited) this.editPending = true;
+        else if (held) { /* wait for the sheet */ }
         else if (s.hp !== undefined && (hp.current !== s.hp || (s.maxHp !== undefined && hp.max !== s.maxHp))) {
           S().updateToken(id, { resources: { ...res, hp: { ...hp, current: s.hp, max: s.maxHp ?? hp.max ?? s.hp } } });
         }
@@ -6172,6 +6180,9 @@ class AtlasLink {
         const was = session.stat(c).hp;
         if (was !== undefined && hp.current < was) hits.push({ name: c.name, lost: was - Math.max(0, hp.current) });
         last.hp = hp.current;
+        // a hero's sheet is written now but read back a moment later: till then the tracker still
+        // shows the old number, and that mustn't be written back over the token
+        if (session.isLive && session.isLive(c)) (this.mapHold || (this.mapHold = new Map())).set(id, { hp: hp.current, from: was, until: Date.now() + 5000 });
         await session.setHpFromMap(c, hp.current, hp.max !== last.max ? hp.max : undefined);
         last.max = hp.max;
       }
