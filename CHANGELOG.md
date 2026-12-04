@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.1
+
+- Shorter plugin description, so it fits Obsidian's 250-character limit for the Community plugins list. Nothing else changed.
+
 ## 1.11.0
 
 - **Other game systems.** Settings → Game system → *Other system* runs any system, with ready-made presets you can change: **Pathfinder 2e**, **Shadowdark**, **OSR (side initiative)**, **Call of Cthulhu**, **Savage Worlds** and **Daggerheart**, or your own rules:
