@@ -801,6 +801,155 @@ const SYSTEMS = {
   },
 };
 
+// ---- Other game systems: one configurable "generic" system, with ready-made presets ----
+
+/** Initiative modes: roll (each creature rolls the formula), fixed (the value is the creature's own
+ *  stat, e.g. DEX in Call of Cthulhu), side (one roll per side, OSR), cards (a card each, Savage
+ *  Worlds), spotlight (no order: the GM picks who acts, Daggerheart). */
+const GENERIC_DEFAULT = {
+  preset: "custom",
+  label: "Other system",
+  init: "roll",
+  formula: "1d20+mod",
+  initProp: "initiative",
+  scoreToMod: "no", // no | yes | auto (a value over 5 is an ability score: (x − 10) / 2)
+  everyRound: false,
+  hpLabel: "HP",
+  hpProp: "hp",
+  hpCurrentProp: "hp_current",
+  armorLabel: "AC",
+  armorProp: "ac",
+  soak: false,
+  conditions: "Blinded, Charmed, Frightened, Grappled, Incapacitated, Invisible, Paralyzed, Poisoned, Prone, Restrained, Stunned, Unconscious",
+  zero: "Down",
+};
+const GENERIC_PRESETS = {
+  custom: { name: "Custom" },
+  pf2e: {
+    name: "Pathfinder 2e", label: "Pathfinder 2e", init: "roll", formula: "1d20+mod", initProp: "perception", scoreToMod: "no",
+    hpLabel: "HP", armorLabel: "AC", armorProp: "ac", soak: false, zero: "Dying",
+    conditions: "Blinded, Clumsy, Concealed, Confused, Controlled, Dazzled, Deafened, Doomed, Drained, Dying, Encumbered, Enfeebled, Fascinated, Fatigued, Fleeing, Frightened, Grabbed, Hidden, Immobilized, Invisible, Off-Guard, Paralyzed, Persistent Damage, Petrified, Prone, Quickened, Restrained, Sickened, Slowed, Stunned, Stupefied, Unconscious, Undetected, Wounded",
+  },
+  shadowdark: {
+    name: "Shadowdark", label: "Shadowdark", init: "roll", formula: "1d20+mod", initProp: "dex", scoreToMod: "auto",
+    hpLabel: "HP", armorLabel: "AC", armorProp: "ac", soak: false, zero: "Dying",
+    conditions: "Blinded, Charmed, Dazed, Deafened, Dying, Frightened, Invisible, Paralyzed, Poisoned, Prone, Restrained, Stunned, Unconscious",
+  },
+  osr: {
+    name: "OSR (side initiative)", label: "OSR", init: "side", formula: "1d6", initProp: "dex", scoreToMod: "auto", everyRound: true,
+    hpLabel: "HP", armorLabel: "AC", armorProp: "ac", soak: false, zero: "Down",
+    conditions: "Asleep, Blinded, Charmed, Held, Invisible, Paralyzed, Poisoned, Prone, Surprised, Unconscious",
+  },
+  coc: {
+    name: "Call of Cthulhu", label: "Call of Cthulhu", init: "fixed", formula: "", initProp: "dex", scoreToMod: "no",
+    hpLabel: "HP", armorLabel: "Armor", armorProp: "armor", soak: true, zero: "Dying",
+    conditions: "Major Wound, Dying, Unconscious, Prone, Stunned, Bout of Madness, Temporary Insanity, Indefinite Insanity",
+  },
+  savage: {
+    name: "Savage Worlds", label: "Savage Worlds", init: "cards", formula: "", initProp: "agility", scoreToMod: "no", everyRound: true,
+    hpLabel: "Wounds", hpProp: "wounds", hpCurrentProp: "wounds_left", armorLabel: "Toughness", armorProp: "toughness", soak: false, zero: "Incapacitated",
+    conditions: "Shaken, Stunned, Distracted, Vulnerable, Entangled, Bound, Prone, Fatigued, Exhausted, Incapacitated, Hold, On Fire",
+  },
+  daggerheart: {
+    name: "Daggerheart", label: "Daggerheart", init: "spotlight", formula: "", initProp: "", scoreToMod: "no",
+    hpLabel: "HP", armorLabel: "Evasion", armorProp: "evasion", soak: false, zero: "Defeated",
+    conditions: "Hidden, Restrained, Vulnerable, Defeated",
+  },
+};
+/** A preset's profile: the defaults with the preset's values on top. */
+function genericPreset(id) {
+  const p = GENERIC_PRESETS[id] || GENERIC_PRESETS.custom;
+  const out = { ...GENERIC_DEFAULT, preset: id in GENERIC_PRESETS ? id : "custom" };
+  for (const [k, v] of Object.entries(p)) if (k !== "name") out[k] = v;
+  return out;
+}
+function genericProfile(saved) { return { ...GENERIC_DEFAULT, ...(saved && typeof saved === "object" ? saved : {}) }; }
+function splitList(text) { return String(text || "").split(/[,\n]/).map((x) => x.trim()).filter(Boolean); }
+/** The system object for a generic profile (same shape as SYSTEMS entries). */
+function genericSystem(profile) {
+  const p = genericProfile(profile);
+  const conditions = splitList(p.conditions);
+  return {
+    id: "generic",
+    name: p.label || "Other system",
+    initDie: 20,
+    conditions,
+    quick: conditions.slice(0, 5),
+    difficulty: false,
+    concentration: false,
+    rollHp: false,
+    atlasPrefix: "",
+    profile: p,
+  };
+}
+/** "1d20+mod" with the creature's modifier in it ("1d20+3", "1d20-1", "1d20"). */
+function genericFormula(formula, mod) {
+  const f = String(formula || "1d20+mod").replace(/\s+/g, "");
+  const m = Math.round(Number(mod) || 0);
+  if (!/mod/i.test(f)) return m ? `${f}${signed(m)}` : f;
+  return f.replace(/([+-])?mod/i, (x, sign) => { const v = sign === "-" ? -m : m; return v ? signed(v) : ""; });
+}
+/** A stat read the profile's way: a plain modifier, or an ability score turned into one. */
+function genericMod(v, scoreToMod) {
+  const n = toInt(v);
+  if (n === undefined) return undefined;
+  if (scoreToMod === "yes" || (scoreToMod === "auto" && Math.abs(n) > 5)) return abilityMod(n);
+  return n;
+}
+/** Stats from a creature's ```statblock``` YAML or note properties, the profile's way. */
+function statsFromGeneric(obj, profile) {
+  if (!obj || typeof obj !== "object") return {};
+  const p = genericProfile(profile);
+  const get = (key) => (key ? obj[key] ?? obj[String(key).toLowerCase()] ?? obj[String(key).toUpperCase()] : undefined);
+  const out = {};
+  out.hp = toInt(get(p.hpProp)) ?? toInt(obj.hp_max) ?? toInt(obj.hp);
+  out.ac = toInt(get(p.armorProp)) ?? toInt(obj.ac);
+  const iv = get(p.initProp) ?? obj.initiative ?? obj.init;
+  out.mod = p.init === "fixed" ? toInt(iv) : genericMod(iv, p.scoreToMod);
+  const dex = toInt(obj.dex ?? obj.DEX);
+  if (dex !== undefined) out.dex = dex;
+  if (typeof obj.image === "string" && obj.image) out.image = obj.image;
+  else if (typeof obj.portrait === "string" && obj.portrait) out.image = obj.portrait;
+  if (typeof obj.name === "string") out.name = obj.name;
+  return out;
+}
+/** Keep the profile's "at 0" condition in step with HP on a list of condition names. */
+function genericZeroConditions(hp, zero, names) {
+  const z = String(zero || "").trim();
+  const list = (names || []).slice();
+  if (!z) return list;
+  const has = list.some((n) => n.toLowerCase() === z.toLowerCase());
+  if (hp !== undefined && hp <= 0 && !has) list.push(z);
+  if (hp !== undefined && hp > 0 && has) return list.filter((n) => n.toLowerCase() !== z.toLowerCase());
+  return list;
+}
+
+// Savage Worlds style action cards: a value that sorts high-first (A♠ highest, Jokers above all)
+const CARD_SUITS = ["♣", "♦", "♥", "♠"];
+const CARD_RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"];
+function cardDeck() {
+  const deck = [];
+  for (let r = 0; r < 13; r++) for (let s = 0; s < 4; s++) deck.push((r + 2) * 4 + s + 1);
+  deck.push(61, 62); // the two Jokers
+  return deck;
+}
+function cardLabel(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "–";
+  if (n >= 61) return "Joker";
+  const r = Math.floor((n - 1) / 4) - 2;
+  const s = (n - 1) % 4;
+  if (r < 0 || r > 12) return String(v);
+  return `${CARD_RANKS[r]}${CARD_SUITS[s]}`;
+}
+/** Shuffle and deal one card per entry (rand: () => [0, 1) for tests). */
+function dealCards(count, rand = Math.random) {
+  let deck = cardDeck();
+  while (deck.length < count) deck = deck.concat(cardDeck()); // a huge fight: more decks
+  for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
+  return deck.slice(0, count);
+}
+
 // ---- Cyberpunk RED rules (pure, unit tested) ----
 
 /** One hit against armor. loc = "body" | "head" | "direct".
@@ -1020,6 +1169,107 @@ class CyberBridge {
       if (this.isSheet(this.fm(f), f)) members.push(f.basename);
     }
     return members.length ? [{ name: "Crew", members: members.sort() }] : [];
+  }
+  monsterFolder() { return this.plugin.settings.monsterFolder || ""; }
+}
+
+/** Player characters of any other system: their note's properties are the sheet
+ *  (property names from Settings → Other system). */
+class GenericBridge {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.app = plugin.app;
+  }
+  get profile() { return genericProfile(this.plugin.settings.generic); }
+  get sheetPlugin() { return null; }
+  get dataFolder() { return ""; }
+  playersFolder() { return folderPath(this.plugin.settings.playersFolder); }
+  isSheet(fm, file) {
+    if (!fm) return false;
+    const type = String(fm.type || "").toLowerCase();
+    const folder = this.playersFolder();
+    const inFolder = !!(file && folder && file.path.startsWith(folder + "/"));
+    if (!(type === "player" || fm.player === true || inFolder)) return false;
+    if (type && type !== "player" && fm.player !== true) return false;
+    const p = this.profile;
+    return fm[p.hpProp] !== undefined || fm[p.hpCurrentProp] !== undefined || fm.hp !== undefined;
+  }
+  fm(file) {
+    return ((this.app.metadataCache.getFileCache(file) || {}).frontmatter) || {};
+  }
+  maxOf(fm) { return statsFromGeneric(fm, this.profile).hp ?? 0; }
+  read(file) {
+    const fm = this.fm(file);
+    const p = this.profile;
+    const st = statsFromGeneric(fm, p);
+    const maxHp = st.hp ?? 0;
+    const hp = toInt(fm[p.hpCurrentProp]) ?? maxHp;
+    const conds = Array.isArray(fm.conditions) ? fm.conditions.map(String) : [];
+    return {
+      kind: "sheet",
+      system: "generic",
+      file,
+      path: file.path,
+      watch: [file.path],
+      name: fm.character_name || fm.name || file.basename,
+      hp, maxHp, temp: 0,
+      ac: st.ac,
+      mod: st.mod, dex: st.dex,
+      level: toInt(fm.level), cls: fm.class ? String(fm.class) : undefined,
+      image: st.image,
+      conditions: conds.map((n) => ({ name: n })),
+      dead: conds.includes("Dead"),
+      dying: false,
+      deathSaves: { success: [], fail: [] },
+    };
+  }
+  async write(file, mutate) {
+    const p = this.profile;
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      fm.conditions = Array.isArray(fm.conditions) ? fm.conditions : [];
+      mutate(fm, p);
+      const max = this.maxOf(fm);
+      fm.conditions = genericZeroConditions(toInt(fm[p.hpCurrentProp]) ?? max, p.zero, fm.conditions);
+    });
+    this.app.workspace.trigger("roll-initiative:sheet-written", file.path);
+  }
+  async damage(file, amount) {
+    let hp;
+    await this.write(file, (fm, p) => {
+      const max = this.maxOf(fm);
+      hp = Math.max(0, (toInt(fm[p.hpCurrentProp]) ?? max) - Math.abs(Number(amount) || 0));
+      fm[p.hpCurrentProp] = hp;
+    });
+    return { hp };
+  }
+  async heal(file, amount) {
+    await this.write(file, (fm, p) => {
+      const max = this.maxOf(fm);
+      const cur = toInt(fm[p.hpCurrentProp]) ?? max;
+      fm[p.hpCurrentProp] = Math.min(max || Infinity, cur + Math.abs(Number(amount) || 0));
+    });
+    return {};
+  }
+  async setHp(file, value, max) {
+    await this.write(file, (fm, p) => {
+      if (max !== undefined && Number.isFinite(max)) fm[p.hpProp] = max;
+      fm[p.hpCurrentProp] = Math.max(0, Math.round(value));
+    });
+  }
+  async setTemp() { /* no temp HP here */ }
+  async deathSave() { /* no D&D death save pips */ }
+  async addCondition(file, name) {
+    await this.write(file, (fm) => { if (!fm.conditions.includes(name)) fm.conditions.push(name); });
+  }
+  async removeCondition(file, name) {
+    await this.write(file, (fm) => { fm.conditions = fm.conditions.filter((n) => n !== name); });
+  }
+  partyGroups() {
+    const members = [];
+    for (const f of this.app.vault.getMarkdownFiles()) {
+      if (this.isSheet(this.fm(f), f)) members.push(f.basename);
+    }
+    return members.length ? [{ name: "Party", members: members.sort() }] : [];
   }
   monsterFolder() { return this.plugin.settings.monsterFolder || ""; }
 }
@@ -1289,7 +1539,8 @@ class CreatureResolver {
     try {
       const text = await this.app.vault.cachedRead(file);
       const body = extractStatblock(text);
-      const statsOf = this.plugin.sys.id === "cpred" ? statsFromCyberpunk : statsFromCreature;
+      const gp = this.plugin.gp;
+      const statsOf = this.plugin.sys.id === "cpred" ? statsFromCyberpunk : gp ? (o) => statsFromGeneric(o, gp) : statsFromCreature;
       if (body !== null) {
         let obj;
         try { obj = parseYaml(body); } catch (e) { obj = null; }
@@ -1301,7 +1552,7 @@ class CreatureResolver {
           stats = { ...base, ...Object.fromEntries(Object.entries(stats).filter(([, v]) => v !== undefined)) };
         }
       }
-      if ((stats.hp === undefined && stats.ac === undefined) || this.plugin.sys.id === "cpred") {
+      if ((stats.hp === undefined && stats.ac === undefined) || this.plugin.sys.id === "cpred" || gp) {
         // Cyberpunk statblocks often skip REF/BODY (they live in `stats` or the properties): fill the gaps
         const fm = (this.app.metadataCache.getFileCache(file) || {}).frontmatter;
         const fromFm = statsOf(fm);
@@ -1594,6 +1845,20 @@ class Session {
   /** pcValues: Map(player -> typed value, or null = roll it). Every roll
    *  goes out as ONE batch (dice hook), then the order is set in one go. */
   async rollInitiative(pcValues) {
+    const gp = this.plugin.gp;
+    if (gp && gp.init !== "roll") {
+      await this.orderOtherSystem(gp, pcValues);
+      for (const c of this.enc.combatants) c.current = false;
+      if (gp.init !== "spotlight") sortCombatants(this.enc, (c) => this.stat(c));
+      this.enc.round = 1;
+      this.enc.ended = false;
+      let first = this.enc.combatants.find((c) => this.canAct(c));
+      const join = await this.plugin.joinPosition(this);
+      if (join) { this.enc.round = join.round; if (join.marker) first = join.marker; }
+      if (first) first.current = true;
+      await this.commit();
+      return;
+    }
     const reqs = [];
     const assign = [];
     const typed = [];
@@ -1639,6 +1904,61 @@ class Session {
     await this.commit();
   }
 
+  /** Initiative for the other systems' modes (Settings → Other system):
+   *  fixed = the creature's own stat, side = one roll per side, cards = a card each,
+   *  spotlight = no order (as listed; the GM picks who acts). */
+  async orderOtherSystem(gp, pcValues) {
+    const list = this.enc.combatants;
+    const typed = (c) => (c.player && pcValues && pcValues.has(c) && pcValues.get(c) !== null && pcValues.get(c) !== undefined ? pcValues.get(c) : undefined);
+    if (gp.init === "spotlight") {
+      for (const c of list) c.init = undefined;
+      return;
+    }
+    if (gp.init === "fixed") {
+      for (const c of list) { const t = typed(c); c.init = t !== undefined ? t : this.stat(c).mod ?? c.init ?? 0; }
+      return;
+    }
+    if (gp.init === "side") {
+      const party = (c) => { const d = this.disp(c); return c.player ? d !== "enemy" : d === "ally"; };
+      let a; let b; let tries = 0;
+      do {
+        [a, b] = await this.plugin.rollMany([
+          { formula: this.plugin.initFormula(0), label: "Party", kind: "initiative", sourcePath: this.sourcePath, id: this.enc.id || "", mod: 0 },
+          { formula: this.plugin.initFormula(0), label: "Enemies", kind: "initiative", sourcePath: this.sourcePath, id: this.enc.id || "", mod: 0 },
+        ]);
+      } while (a === b && ++tries < 10);
+      if (a === b) a += 0.5; // still tied: the party goes first
+      for (const c of list) c.init = party(c) ? a : b;
+      return;
+    }
+    if (gp.init === "cards") {
+      // one card per creature; a group (or creatures added together, with Group initiative on) shares one
+      const keys = [];
+      const keyOf = new Map();
+      const grouped = this.plugin.settings.groupInitiative;
+      for (const c of list) {
+        const key = !c.player && grouped ? c.link || c.name.replace(/\s+\d+$/, "") : `#${keys.length}:${c.name}`;
+        if (!keyOf.has(key)) { keyOf.set(key, keys.length); keys.push(key); }
+        c._card = keyOf.get(key);
+      }
+      const cards = dealCards(keys.length);
+      for (const c of list) { c.init = cards[c._card]; delete c._card; }
+      const jokers = list.filter((c) => c.init >= 61);
+      if (jokers.length) new Notice(`Joker! ${[...new Set(jokers.map((c) => c.name))].join(", ")}: act any time this round, +2 to all rolls (reshuffle after this round)`, 8000);
+    }
+  }
+
+  /** Spotlight mode (Daggerheart): this creature acts now. */
+  async spotlight(c) {
+    if (this.enc.ended) return;
+    const was = this.enc.combatants.find((x) => x.current);
+    if (was === c) return;
+    if (was) { const expired = tickDurations(was); if (expired.length) new Notice(`${was.name}: ${expired.join(", ")} ended`); }
+    for (const x of this.enc.combatants) x.current = x === c;
+    if (this.enc.round < 1) this.enc.round = 1;
+    await this.commit();
+  }
+
   async step(dir) {
     if (this.enc.ended) return;
     // One of several initiatives running together: walk the shared order.
@@ -1649,10 +1969,20 @@ class Session {
       const expired = tickDurations(res.from);
       if (expired.length) new Notice(`${res.from.name}: ${expired.join(", ")} ended`);
     }
+    // side initiative / action cards: rolled or dealt again at the top of every round
+    const gp = this.plugin.gp;
+    if (dir === 1 && res.newRound && gp && gp.everyRound && (gp.init === "side" || gp.init === "cards")) {
+      await this.orderOtherSystem(gp);
+      for (const c of this.enc.combatants) c.current = false;
+      sortCombatants(this.enc, (c) => this.stat(c));
+      const first = this.enc.combatants.find((c) => this.canAct(c));
+      if (first) first.current = true;
+      res.to = first;
+    }
     await this.commit();
     if (res.to) {
       const s = this.stat(res.to);
-      if (res.to.player && s.hp <= 0 && !s.dead) new Notice(`${res.to.name} is at 0 HP - roll a death saving throw`);
+      if (this.plugin.sys.id === "dnd5e" && res.to.player && s.hp <= 0 && !s.dead) new Notice(`${res.to.name} is at 0 HP - roll a death saving throw`);
     }
   }
 
@@ -1881,6 +2211,13 @@ class Session {
 
   /** Keep Seriously / Mortally Wounded in step with HP (block creatures). */
   cpWounds(c) {
+    const gp = this.plugin.gp;
+    if (gp && c.hp !== undefined && !c.group) {
+      const names = genericZeroConditions(c.hp, gp.zero, c.conditions.map((x) => x.name));
+      c.conditions = c.conditions.filter((x) => names.includes(x.name));
+      for (const n of names) if (!c.conditions.some((x) => x.name === n)) c.conditions.push({ name: n });
+      return;
+    }
     if (this.plugin.sys.id !== "cpred" || c.hp === undefined || c.group) return;
     const names = cpredWoundConditions(c.hp, c.maxHp, c.conditions.map((x) => x.name));
     const keep = c.conditions.filter((x) => names.includes(x.name));
@@ -1911,6 +2248,12 @@ class Session {
 
   /** amount > 0 damages, < 0 heals */
   async changeHp(c, amount, mode = amount >= 0 ? "damage" : "heal", focusId) {
+    // armour that soaks damage (Settings → Other system): it comes off each hit first
+    const gp = this.plugin.gp;
+    if (gp && gp.soak && mode === "damage") {
+      const armor = Number(this.stat(c).ac) || 0;
+      if (armor > 0) amount = Math.max(0, Math.abs(amount) - armor);
+    }
     if (this.isGroup(c) && mode !== "temp" && !(this.plugin.sys.id === "cpred" && (mode === "body" || mode === "head" || mode === "direct"))) {
       // damage dealt to one token of a group: remember which, so that token (not a random
       // one) is the one that loses the HP when the pool is spread over the tokens again
@@ -2373,10 +2716,21 @@ class EncounterUI {
     this.token(row, c, s, number);
 
     // initiative circle
-    const init = row.createEl("button", { cls: "ri-init", text: c.init === undefined ? "–" : String(c.init) });
-    init.setAttr("aria-label", `Initiative for ${c.name}`);
-    if (s.mod !== undefined) init.title = `Modifier ${signed(s.mod)}`;
-    init.onclick = () => this.toggleEditor(c, "init");
+    const gpi = this.plugin.gp;
+    const init = row.createEl("button", { cls: "ri-init", text: gpi && gpi.init === "spotlight" ? "" : this.plugin.initLabel(c.init) });
+    if (gpi && gpi.init === "spotlight") {
+      // no order: the GM gives the spotlight to whoever acts
+      init.addClass("ri-spotlight");
+      setIcon(init, "flashlight");
+      init.setAttr("aria-label", `Spotlight on ${c.name}`);
+      init.title = "Spotlight: this one acts now";
+      init.onclick = () => { if (this.session.isRunning()) this.session.spotlight(c); };
+    } else {
+      init.setAttr("aria-label", `Initiative for ${c.name}`);
+      if (gpi && gpi.init === "cards") { init.addClass("ri-card"); init.title = c.init >= 61 ? "Joker: act any time this round, +2 to all rolls" : "Action card"; }
+      else if (s.mod !== undefined) init.title = `Modifier ${signed(s.mod)}`;
+      init.onclick = () => this.toggleEditor(c, "init");
+    }
 
 
     // name, tags, AC, HP bar, conditions
@@ -2434,7 +2788,8 @@ class EncounterUI {
       const ac = top.createSpan({ cls: "ri-ac" });
       setIcon(ac.createSpan({ cls: "ri-ac-icon" }), "shield");
       ac.createSpan({ text: String(s.ac) });
-      ac.title = s.acText ? `Armor class ${s.acText}` : "Armor class";
+      const gpl = this.plugin.gp;
+      ac.title = gpl ? `${gpl.armorLabel || "Armor"}${gpl.soak ? " (soaks damage)" : ""}` : s.acText ? `Armor class ${s.acText}` : "Armor class";
     }
 
     if (s.hp !== undefined) {
@@ -2459,7 +2814,7 @@ class EncounterUI {
       b.onclick = (e) => { e.preventDefault(); this.session.cpDeathSave(c); };
     }
     // death saves (D&D sheet PCs at 0 HP)
-    if (s.live && s.system !== "cpred" && s.hp <= 0 && !s.dead) {
+    if (s.live && s.system !== "cpred" && s.system !== "generic" && s.hp <= 0 && !s.dead) {
       const ds = main.createDiv({ cls: "ri-ds" });
       for (const kind of ["success", "fail"]) {
         const grp = ds.createDiv({ cls: `ri-ds-group is-${kind}` });
@@ -2490,7 +2845,7 @@ class EncounterUI {
     const hp = row.createEl("button", { cls: "ri-hp" });
     hp.setAttr("aria-label", `Hit points for ${c.name}`);
     if (s.hp === undefined) {
-      hp.setText("HP");
+      hp.setText(this.plugin.gp ? this.plugin.gp.hpLabel || "HP" : "HP");
       hp.addClass("ri-hp-none");
     } else {
       hp.createSpan({ cls: "ri-hp-now", text: String(s.hp) });
@@ -2573,7 +2928,8 @@ class EncounterUI {
       });
       if (s.group && s.hp !== undefined) ed.createDiv({ cls: "ri-hint", text: `Group of ${s.group} · ${s.each ?? "?"} HP each · ${s.alive} standing. Damage comes off the shared pool; Area deals the amount to each of × targets (empty = everyone standing); −1 drops members.` });
       else if (this.plugin.sys.id === "cpred") ed.createDiv({ cls: "ri-hint", text: `Type the rolled damage. SP ${s.sp ? `${s.sp.head} head / ${s.sp.body} body` : "0"} is subtracted and ablates; head hits ×2. Enter = body hit, +N = heal.${s.live ? " Saved to the player's note." : ""}` });
-      else if (s.live) ed.createDiv({ cls: "ri-hint", text: "Saved to the character sheet." });
+      else if (this.plugin.gp && this.plugin.gp.soak) ed.createDiv({ cls: "ri-hint", text: `${this.plugin.gp.armorLabel || "Armor"} ${s.ac ?? 0} comes off each hit.${s.live ? " Saved to the player's note." : ""}` });
+      else if (s.live) ed.createDiv({ cls: "ri-hint", text: this.plugin.gp ? "Saved to the player's note." : "Saved to the character sheet." });
     } else if (kind === "init") {
       input.setAttr("placeholder", "Initiative");
       input.setAttr("inputmode", "numeric");
@@ -4014,7 +4370,7 @@ function renderPlayerView(el, plugin, session) {
     } else initials();
     if (numbers.get(c) !== undefined) tok.createSpan({ cls: "ri-token-num", text: String(numbers.get(c)) });
 
-    row.createDiv({ cls: "ri-init", text: c.init === undefined ? "–" : String(c.init) });
+    row.createDiv({ cls: "ri-init", text: plugin.initLabel(c.init) });
 
     const main = row.createDiv({ cls: "ri-main" });
     const top = main.createDiv({ cls: "ri-top" });
@@ -6625,6 +6981,82 @@ class InitiativeSettingTab extends PluginSettingTab {
     super(app, plugin);
     this.plugin = plugin;
   }
+  /** Settings → Other system: a ready-made preset, or your own rules. */
+  genericSettings(containerEl) {
+    const p = this.plugin;
+    const gp = genericProfile(p.settings.generic);
+    const save = async (patch, redraw) => {
+      p.settings.generic = { ...genericProfile(p.settings.generic), ...patch };
+      p.resetCaches();
+      await p.saveSettings();
+      if (redraw) this.display();
+    };
+    new Setting(containerEl).setName("Other system").setHeading();
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text: "Pick a preset to start from, then change anything to fit your table. Monsters and NPCs are read from their ```statblock``` or note properties; player characters are notes with type: player (or in the players folder) and their HP is written back to the note.",
+    });
+    new Setting(containerEl).setName("Preset").setDesc("Loads that system's initiative, names, properties and conditions (your changes below are replaced).").addDropdown((d) => {
+      for (const [id, pr] of Object.entries(GENERIC_PRESETS)) d.addOption(id, pr.name);
+      d.setValue(gp.preset in GENERIC_PRESETS ? gp.preset : "custom").onChange(async (v) => {
+        if (v === "custom") return save({ preset: "custom" }, true);
+        p.settings.generic = genericPreset(v);
+        p.resetCaches();
+        await p.saveSettings();
+        this.display();
+      });
+    });
+    const text = (name, desc, key, ph) => new Setting(containerEl).setName(name).setDesc(desc).addText((t) =>
+      t.setPlaceholder(ph || "").setValue(gp[key] ?? "").onChange(async (v) => save({ [key]: v.trim(), preset: "custom" })));
+    text("System name", "Shown in the settings and the tracker.", "label", "Other system");
+
+    new Setting(containerEl).setName("Initiative").setHeading();
+    new Setting(containerEl).setName("How turns are ordered").addDropdown((d) => {
+      d.addOption("roll", "Everyone rolls (formula + modifier)");
+      d.addOption("fixed", "Fixed: highest stat first, no roll (Call of Cthulhu: DEX)");
+      d.addOption("side", "Side initiative: one roll for the party, one for the enemies (OSR)");
+      d.addOption("cards", "Action cards: a card each, high card first (Savage Worlds)");
+      d.addOption("spotlight", "Spotlight: no order, you pick who acts (Daggerheart)");
+      d.setValue(gp.init).onChange(async (v) => save({ init: v, preset: "custom" }, true));
+    });
+    if (gp.init === "roll" || gp.init === "side") text("Roll", gp.init === "side" ? "The die each side rolls (1d6)." : "\"mod\" is the creature's modifier: 1d20+mod, 2d6+mod, 1d10+mod.", "formula", gp.init === "side" ? "1d6" : "1d20+mod");
+    if (gp.init === "roll" || gp.init === "fixed") {
+      text("Initiative property", gp.init === "fixed" ? "The stat that sets the order (dex)." : "Where the modifier is: a statblock or note property (initiative, perception, dex).", "initProp", "initiative");
+      if (gp.init === "roll") new Setting(containerEl).setName("That property is").addDropdown((d) => {
+        d.addOption("no", "A modifier (+2)");
+        d.addOption("yes", "An ability score (14 → +2)");
+        d.addOption("auto", "Either (over 5 counts as a score)");
+        d.setValue(gp.scoreToMod).onChange(async (v) => save({ scoreToMod: v, preset: "custom" }));
+      });
+    }
+    if (gp.init === "side" || gp.init === "cards") new Setting(containerEl).setName("New roll every round").setDesc(gp.init === "cards" ? "Deal new cards at the top of every round." : "Both sides roll again at the top of every round.").addToggle((t) =>
+      t.setValue(!!gp.everyRound).onChange(async (v) => save({ everyRound: v, preset: "custom" })));
+
+    new Setting(containerEl).setName("Health and armour").setHeading();
+    text("Health is called", "HP, Wounds, Stress…", "hpLabel", "HP");
+    text("Health property", "Maximum health in a statblock or note (hp).", "hpProp", "hp");
+    text("Current health property", "Players' current health in their note (hp_current).", "hpCurrentProp", "hp_current");
+    text("Armour is called", "AC, Defense, Toughness, Evasion…", "armorLabel", "AC");
+    text("Armour property", "ac, defense, toughness, armor…", "armorProp", "ac");
+    new Setting(containerEl).setName("Armour soaks damage").setDesc("On: the armour value comes off each hit (Call of Cthulhu armour). Off: armour is only shown.").addToggle((t) =>
+      t.setValue(!!gp.soak).onChange(async (v) => save({ soak: v, preset: "custom" })));
+    text("At 0 health", "Condition added at 0 and removed when health comes back (Down, Dying, Incapacitated). Empty: none.", "zero", "Down");
+
+    new Setting(containerEl).setName("Conditions").setDesc("Comma separated. The first five are the quick buttons.").addTextArea((t) => {
+      t.inputEl.rows = 4;
+      t.inputEl.addClass("ri-setting-wide");
+      t.setValue(gp.conditions).onChange(async (v) => save({ conditions: v, preset: "custom" }));
+    });
+
+    new Setting(containerEl).setName("Player characters").setHeading();
+    const folder = (name, desc, key, ph) => new Setting(containerEl).setName(name).setDesc(desc).addText((t) =>
+      t.setPlaceholder(ph).setValue(p.settings[key] || "").onChange(async (v) => { p.settings[key] = v.trim(); p.resetCaches(); await p.saveSettings(); }));
+    folder("Players folder", "Notes here are player characters (live-synced). Notes with type: player work anywhere.", "playersFolder", "Players");
+    folder("NPC folder", "Notes here start out neutral (yellow). Notes with type: npc work anywhere.", "npcFolder", "NPC");
+    new Setting(containerEl).setName("Live-sync player characters").setDesc("Read and write health and conditions on player notes.").addToggle((t) =>
+      t.setValue(!!p.settings.syncPlayers).onChange(async (v) => { p.settings.syncPlayers = v; await p.saveSettings(); }));
+  }
+
   display() {
     const { containerEl } = this;
     containerEl.empty();
@@ -6638,6 +7070,7 @@ class InitiativeSettingTab extends PluginSettingTab {
       .setDesc("Which rules the tracker uses in this vault: initiative die, armor, conditions, wounds, death saves and difficulty.")
       .addDropdown((d) => {
         for (const sys of Object.values(SYSTEMS)) d.addOption(sys.id, sys.name);
+        d.addOption("generic", "Other system (Pathfinder, Shadowdark, Call of Cthulhu, Savage Worlds, Daggerheart…)");
         d.setValue(p.sys.id).onChange(async (v) => {
           p.settings.system = v;
           p.resetCaches();
@@ -6646,7 +7079,8 @@ class InitiativeSettingTab extends PluginSettingTab {
         });
       });
 
-    if (p.sys.id === "cpred") {
+    if (p.sys.id === "generic") this.genericSettings(containerEl);
+    else if (p.sys.id === "cpred") {
       new Setting(containerEl).setName("Cyberpunk RED notes").setHeading();
       containerEl.createEl("p", {
         cls: "setting-item-description",
@@ -6963,11 +7397,27 @@ class RollInitiativePlugin extends Plugin {
 
   /** The selected game system (Settings → Game system). */
   get sys() {
-    return SYSTEMS[(this.settings && this.settings.system) || "dnd5e"] || SYSTEMS.dnd5e;
+    const id = (this.settings && this.settings.system) || "dnd5e";
+    if (id === "generic") {
+      const key = JSON.stringify(this.settings.generic || {});
+      if (!this._generic || this._genericKey !== key) { this._generic = genericSystem(this.settings.generic); this._genericKey = key; }
+      return this._generic;
+    }
+    return SYSTEMS[id] || SYSTEMS.dnd5e;
+  }
+  /** The generic system's profile (null for D&D / Cyberpunk RED). */
+  get gp() { return this.sys.id === "generic" ? this.sys.profile : null; }
+  /** How the initiative value shows: a number, or a card (Savage Worlds). */
+  initLabel(v) {
+    if (v === undefined || v === null) return "–";
+    const gp = this.gp;
+    if (gp && gp.init === "cards") return cardLabel(v);
+    return String(v);
   }
   get bridge() {
     if (this._bridgeOverride) return this._bridgeOverride;
     if (this.sys.id === "cpred") return this._cyber || (this._cyber = new CyberBridge(this));
+    if (this.sys.id === "generic") return this._genericBridge || (this._genericBridge = new GenericBridge(this));
     return this._sheet || (this._sheet = new SheetBridge(this));
   }
   set bridge(b) {
@@ -6986,6 +7436,8 @@ class RollInitiativePlugin extends Plugin {
 
   /** "1d20+3" for an initiative roll with modifier `mod`. */
   initFormula(mod) {
+    const gp = this.gp;
+    if (gp) return gp.init === "side" ? genericFormula(gp.formula || "1d6", 0) : genericFormula(gp.formula, mod);
     return `1d${this.sys.initDie}${mod ? signed(mod) : ""}`;
   }
 
@@ -6998,7 +7450,7 @@ class RollInitiativePlugin extends Plugin {
    *  takes longer than 15 s - with the internal dice exactly as before. */
   async rollMany(requests) {
     if (!requests || !requests.length) return [];
-    const internal = () => requests.map((r) => (r.kind === "initiative" ? this.initRoll() + (r.mod || 0) : r.kind === "save" ? Math.floor(Math.random() * 20) + 1 + (r.mod || 0) : rollDice(r.formula) ?? 0));
+    const internal = () => requests.map((r) => (r.kind === "initiative" ? (this.gp ? rollDice(r.formula) ?? 0 : this.initRoll() + (r.mod || 0)) : r.kind === "save" ? Math.floor(Math.random() * 20) + 1 + (r.mod || 0) : rollDice(r.formula) ?? 0));
     const roller = this.roller;
     if (!roller) return internal();
     const pub = requests.map((r) => ({ formula: r.formula, label: r.label, kind: r.kind, sourcePath: r.sourcePath, id: r.id }));
@@ -7220,7 +7672,7 @@ class RollInitiativePlugin extends Plugin {
       await session.rollInitiative(values);
       if (this.settings.openSidebarOnStart && !this.isActive(session)) await this.openInSidebar(session, false);
     };
-    if (pcs.length && this.settings.askPlayerInitiative && !this.settings.autoRollPlayers) new PlayerInitModal(this, session, go).open();
+    if (pcs.length && this.settings.askPlayerInitiative && !this.settings.autoRollPlayers && (!this.gp || this.gp.init === "roll" || this.gp.init === "fixed")) new PlayerInitModal(this, session, go).open();
     else await go(null);
   }
 
@@ -7322,7 +7774,7 @@ class RollInitiativePlugin extends Plugin {
    *  so characters keep the same look without Atlas (and on mobile). */
   compactCardOf(session, c) {
     const r = session.r(c);
-    if (r.kind !== "sheet" || !(r.file instanceof TFile) || this.sys.id === "cpred") return null;
+    if (r.kind !== "sheet" || !(r.file instanceof TFile) || this.sys.id !== "dnd5e") return null;
     const plugins = this.app.plugins;
     if (!plugins || !plugins.enabledPlugins || !plugins.enabledPlugins.has(SHEET_ID)) return null;
     const p = plugins.plugins && plugins.plugins[SHEET_ID];
@@ -7747,7 +8199,7 @@ class RollInitiativePlugin extends Plugin {
       await this.revealView(true);
     };
     const pcs = session.enc.combatants.filter((c) => c.player);
-    if (pcs.length && this.settings.askPlayerInitiative && !this.settings.autoRollPlayers) new PlayerInitModal(this, session, go).open();
+    if (pcs.length && this.settings.askPlayerInitiative && !this.settings.autoRollPlayers && (!this.gp || this.gp.init === "roll" || this.gp.init === "fixed")) new PlayerInitModal(this, session, go).open();
     else await go(null);
   }
 
@@ -8043,6 +8495,7 @@ module.exports._internals = {
   findBlock, concentrationDc, Session, SheetBridge, CreatureResolver, StatblockView, setAtlasCounter, spreadGroupHp, DamageTargetModal,
   parseEncounterCreature, parseEncounterSpec, isNpcNote, quoteLinks, serializeEncounterSpec, difficultyWord,
   atlasEncounterToSpec, matchSheet, imageBaseName, AtlasLink, FriendlyFireModal, AreaDamageModal, saveFrom, actionInfo,
+  GenericBridge, GENERIC_PRESETS, genericPreset, genericProfile, genericSystem, genericFormula, genericMod, statsFromGeneric, genericZeroConditions, cardLabel, dealCards,
   SYSTEMS, CyberBridge, cpredHit, cpredWoundConditions, cpredDeathSave, statsFromCyberpunk, cpredInitMod,
   groupAlive, groupAreaHp, groupChunks, specAddText, folderPath, renderPlayerView, PlayerScreenChild, CombatWizardModal, DamageTargetModal, damageTargets, diceRollContext, conSaveFrom, concentrationCond, hpBand,
 };

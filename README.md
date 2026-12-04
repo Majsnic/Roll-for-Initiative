@@ -41,7 +41,7 @@ An initiative tracker for [Obsidian](https://obsidian.md) that keeps the whole f
 - **Statblock pane**: click a monster's name to open its statblock in the sidebar. A character's name opens their character card there: the Atlas VTT card (the layout Atlas shows on Ctrl-hover), or without Atlas the compact card from One DnD Character Sheet 1.10.0+.
 - **Add box with suggestions**: type `3 gob` and press Enter to add 3 Goblins.
 - **Atlas VTT**: select tokens on a map and press **Roll initiative** to fight them in this tracker (Atlas's own tracker isn't needed), or start fights from Atlas encounters, and keep initiative, HP and conditions in sync with an open Atlas map. Whose turn it is gets a glowing ring on the map (every standing token of a group), and the map pans to it.
-- **Game systems**: switch between D&D 5e (2024) and Cyberpunk RED in Settings.
+- **Game systems**: D&D 5e (2024), Cyberpunk RED, or **any other system** with ready-made presets for Pathfinder 2e, Shadowdark, OSR, Call of Cthulhu, Savage Worlds and Daggerheart (see [Other game systems](#other-game-systems)).
 
 | Encounter card | Damage / heal box |
 |---|---|
@@ -208,6 +208,27 @@ Settings → Roll for Initiative → **Game system** → *Cyberpunk RED*. In thi
 
 ![Cyberpunk RED mode](docs/screenshots/cyberpunk.png)
 
+### Other game systems
+
+Settings → Roll for Initiative → **Game system** → *Other system*. Pick a **preset** to start from, then change anything to fit your table:
+
+| Preset | Turn order | Health / armour | At 0 |
+|---|---|---|---|
+| Pathfinder 2e | 1d20 + Perception | HP / AC | Dying |
+| Shadowdark | 1d20 + DEX modifier | HP / AC | Dying |
+| OSR (side initiative) | 1d6 per side, every round | HP / AC | Down |
+| Call of Cthulhu | Highest DEX first, no roll | HP / armour that soaks damage | Dying |
+| Savage Worlds | Action cards, dealt every round (Jokers act any time) | Wounds / Toughness | Incapacitated |
+| Daggerheart | Spotlight: no order, click the light on whoever acts | HP / Evasion | Defeated |
+
+- **Your own rules:** everyone rolls a formula (`1d20+mod`, `2d6+mod`…), a fixed order by a stat, side initiative, action cards or spotlight. Choose which statblock or note property holds the modifier (it can be an ability score: 14 → +2).
+- **Names and properties:** what health and armour are called, and which statblock or note properties they're read from.
+- **Armour that soaks damage:** the armour value comes off each hit.
+- **At 0 health:** a condition (Down, Dying, Incapacitated…) is added, and removed when health comes back.
+- **Conditions:** your own list; the first five are the quick buttons.
+- **Player characters** are notes with `type: player` (or in the players folder). Their health and conditions are written back to the note's properties.
+- Encounter difficulty, concentration and D&D death saves are D&D-only and switched off here.
+
 ---
 
 ## Installation
@@ -323,7 +344,7 @@ The **[full guide](docs/GUIDE.md)** covers everything else:
 
 | Setting | What it does |
 |---|---|
-| Game system | D&D 5e (2024) or Cyberpunk RED |
+| Game system | D&D 5e (2024), Cyberpunk RED, or Other system (presets for Pathfinder 2e, Shadowdark, OSR, Call of Cthulhu, Savage Worlds, Daggerheart, or your own rules) |
 | Roll Initiative note | The note every fight is written to (default `Roll Initiative.md`) |
 | Encounters folder | Where the **New encounter note** command creates encounter notes |
 | Group size / Group automatically from | Default group size for armies, and from which count creatures start as a group |

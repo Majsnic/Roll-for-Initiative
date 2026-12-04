@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Other game systems.** Settings → Game system → *Other system* runs any system, with ready-made presets you can change: **Pathfinder 2e**, **Shadowdark**, **OSR (side initiative)**, **Call of Cthulhu**, **Savage Worlds** and **Daggerheart**, or your own rules:
+  - **How turns are ordered:** everyone rolls a formula (`1d20+mod`, `2d6+mod`…, the modifier read from any statblock or note property, or worked out from an ability score); a fixed order by a stat, no roll (Call of Cthulhu's DEX); side initiative, one roll for the party and one for the enemies (OSR); action cards, a card each with high card first and Jokers (Savage Worlds); or spotlight, no order at all, where you click the light on whoever acts next (Daggerheart). Side rolls and cards can be done again every round.
+  - **Names and properties:** what health and armour are called (HP, Wounds / AC, Toughness, Evasion) and which statblock or note properties they come from.
+  - **Armour that soaks damage** (Call of Cthulhu), and a condition added at 0 health (Down, Dying, Incapacitated) that goes away when health comes back.
+  - **Your own conditions list.**
+  - **Player characters** are notes with `type: player` (or in the players folder): their health and conditions are written back to the note.
+  - D&D 5e and Cyberpunk RED work exactly as before.
+
 ## 1.10.0
 
 Combat+ for Atlas VTT attacks and spells now land in the fight, with your table's dice where they matter.

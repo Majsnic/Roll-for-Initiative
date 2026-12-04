@@ -2210,3 +2210,9 @@ button.ri-cond:hover {
   max-height: calc(100vh - var(--header-height, 40px) - 40px);
   box-shadow: var(--shadow-l);
 }
+
+/* Spotlight (Daggerheart and other no-order systems): the initiative circle gives the turn */
+.ri .ri-init.ri-spotlight { display: inline-flex; align-items: center; justify-content: center; }
+.ri .ri-init.ri-spotlight svg { width: 14px; height: 14px; }
+.ri-setting-wide { width: 100%; min-width: 260px; }
+.ri .ri-init.ri-card { font-size: 0.85em; letter-spacing: -0.02em; }
