@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.11.0
 
 - **Other game systems.** Settings → Game system → *Other system* runs any system, with ready-made presets you can change: **Pathfinder 2e**, **Shadowdark**, **OSR (side initiative)**, **Call of Cthulhu**, **Savage Worlds** and **Daggerheart**, or your own rules:
   - **How turns are ordered:** everyone rolls a formula (`1d20+mod`, `2d6+mod`…, the modifier read from any statblock or note property, or worked out from an ability score); a fixed order by a stat, no roll (Call of Cthulhu's DEX); side initiative, one roll for the party and one for the enemies (OSR); action cards, a card each with high card first and Jokers (Savage Worlds); or spotlight, no order at all, where you click the light on whoever acts next (Daggerheart). Side rolls and cards can be done again every round.
@@ -9,6 +9,10 @@
   - **Your own conditions list.**
   - **Player characters** are notes with `type: player` (or in the players folder): their health and conditions are written back to the note.
   - D&D 5e and Cyberpunk RED work exactly as before.
+- **Character sheets of other systems.** Player characters' health and conditions can come from:
+  - **a character sheet plugin**: sheet plugins can connect through the new `registerSheetProvider` API, and their characters are read and changed through the plugin itself (Settings lists the connected ones);
+  - **a YAML code block in the note**: [TTRPG Sheet Kit](https://github.com/progressify/ttrpg-sheet-kit) works out of the box, and any other block can be named, with paths like `hp.value` and values like `24/30` (current / max). Only that block is rewritten, the rest of the note stays as it is;
+  - or the note's properties, as before.
 
 ## 1.10.0
 

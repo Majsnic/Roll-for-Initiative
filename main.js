@@ -47,6 +47,7 @@ const {
   parseYaml,
   MarkdownRenderer,
 } = obsidian;
+const stringifyYaml = obsidian.stringifyYaml || ((o) => JSON.stringify(o, null, 2));
 
 const BLOCK = "roll-initiative";
 const VIEW_TYPE = "roll-initiative-view";
@@ -822,6 +823,17 @@ const GENERIC_DEFAULT = {
   soak: false,
   conditions: "Blinded, Charmed, Frightened, Grappled, Incapacitated, Invisible, Paralyzed, Poisoned, Prone, Restrained, Stunned, Unconscious",
   zero: "Down",
+  // where player characters keep their numbers: note properties, or a YAML code block in the note
+  sheetBlock: "",
+  conditionsProp: "conditions",
+};
+/** Character sheet plugins that keep their numbers in a YAML code block in the note. */
+const SHEET_SOURCES = {
+  properties: { name: "Note properties", sheetBlock: "" },
+  "ttrpg-sheet-kit": {
+    name: "TTRPG Sheet Kit (ttrpgsk-counters block)", sheetBlock: "ttrpgsk-counters",
+    hpProp: "hp.value", hpCurrentProp: "hp.value", armorProp: "ac", conditionsProp: "conditions.value",
+  },
 };
 const GENERIC_PRESETS = {
   custom: { name: "Custom" },
@@ -864,6 +876,46 @@ function genericPreset(id) {
   return out;
 }
 function genericProfile(saved) { return { ...GENERIC_DEFAULT, ...(saved && typeof saved === "object" ? saved : {}) }; }
+/** obj["hp.value"] → obj.hp.value (dotted path into YAML). */
+function getPath(obj, path) {
+  if (!obj || !path) return undefined;
+  let cur = obj;
+  for (const k of String(path).split(".")) {
+    if (cur === null || typeof cur !== "object") return undefined;
+    cur = k in cur ? cur[k] : cur[k.toLowerCase()] ?? cur[k.toUpperCase()];
+  }
+  return cur;
+}
+function setPath(obj, path, value) {
+  const keys = String(path).split(".");
+  let cur = obj;
+  for (const k of keys.slice(0, -1)) { if (!cur[k] || typeof cur[k] !== "object") cur[k] = {}; cur = cur[k]; }
+  cur[keys[keys.length - 1]] = value;
+}
+/** "24/30" (current / max) or a plain number. */
+function splitPair(v) {
+  if (typeof v === "string") {
+    const m = /^\s*(-?\d+)\s*\/\s*(\d+)\s*$/.exec(v);
+    if (m) return { cur: Number(m[1]), max: Number(m[2]) };
+  }
+  if (v && typeof v === "object" && ("value" in v || "current" in v)) return splitPair(v.value ?? v.current);
+  const n = toInt(v);
+  return { cur: n, max: n };
+}
+/** The first ```name``` code block in a note's text, parsed (null: none). */
+function yamlBlock(text, name) {
+  if (!name) return null;
+  const esc = String(name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = new RegExp("^([ \\t]*)(`{3,}|~{3,})" + esc + "[^\\n]*\\n([\\s\\S]*?)\\n\\1\\2[ \\t]*$", "m").exec(text);
+  if (!m) return null;
+  try { const o = parseYaml(m[3]); return o && typeof o === "object" ? o : null; } catch (e) { return null; }
+}
+/** Replace the first ```name``` block's YAML in a note's text. */
+function replaceYamlBlock(text, name, obj) {
+  const esc = String(name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp("^([ \\t]*)(`{3,}|~{3,})(" + esc + "[^\\n]*)\\n([\\s\\S]*?)\\n\\1\\2[ \\t]*$", "m");
+  return text.replace(re, (all, ind, fence, head) => `${ind}${fence}${head}\n${stringifyYaml(obj).replace(/\n$/, "")}\n${ind}${fence}`);
+}
 function splitList(text) { return String(text || "").split(/[,\n]/).map((x) => x.trim()).filter(Boolean); }
 /** The system object for a generic profile (same shape as SYSTEMS entries). */
 function genericSystem(profile) {
@@ -900,10 +952,10 @@ function genericMod(v, scoreToMod) {
 function statsFromGeneric(obj, profile) {
   if (!obj || typeof obj !== "object") return {};
   const p = genericProfile(profile);
-  const get = (key) => (key ? obj[key] ?? obj[String(key).toLowerCase()] ?? obj[String(key).toUpperCase()] : undefined);
+  const get = (key) => (key ? getPath(obj, key) : undefined);
   const out = {};
-  out.hp = toInt(get(p.hpProp)) ?? toInt(obj.hp_max) ?? toInt(obj.hp);
-  out.ac = toInt(get(p.armorProp)) ?? toInt(obj.ac);
+  out.hp = splitPair(get(p.hpProp)).max ?? toInt(obj.hp_max) ?? splitPair(obj.hp).max;
+  out.ac = splitPair(get(p.armorProp)).cur ?? toInt(obj.ac);
   const iv = get(p.initProp) ?? obj.initiative ?? obj.init;
   out.mod = p.init === "fixed" ? toInt(iv) : genericMod(iv, p.scoreToMod);
   const dex = toInt(obj.dex ?? obj.DEX);
@@ -1173,18 +1225,65 @@ class CyberBridge {
   monsterFolder() { return this.plugin.settings.monsterFolder || ""; }
 }
 
-/** Player characters of any other system: their note's properties are the sheet
- *  (property names from Settings → Other system). */
+/** Player characters of any other system. Their numbers come from, in this order:
+ *  1. a character sheet plugin that registered with api.registerSheetProvider(),
+ *  2. a YAML code block in their note (Settings → Other system → Sheet source),
+ *  3. their note's properties. */
 class GenericBridge {
   constructor(plugin) {
     this.plugin = plugin;
     this.app = plugin.app;
+    this.blocks = new Map(); // path -> { mtime, obj, loading }
   }
   get profile() { return genericProfile(this.plugin.settings.generic); }
   get sheetPlugin() { return null; }
   get dataFolder() { return ""; }
   playersFolder() { return folderPath(this.plugin.settings.playersFolder); }
+  fm(file) {
+    return ((this.app.metadataCache.getFileCache(file) || {}).frontmatter) || {};
+  }
+  /** A registered sheet plugin that owns this note (null: none). */
+  provider(file, fm) {
+    for (const pr of this.plugin.sheetProviders || []) {
+      try { if (pr.matches(file, fm || this.fm(file))) return pr; } catch (e) { /* their bug */ }
+    }
+    return null;
+  }
+  /** The note's sheet code block, parsed (cached; loads in the background and redraws when ready). */
+  block(file) {
+    const name = this.profile.sheetBlock;
+    if (!name || !file) return null;
+    const hit = this.blocks.get(file.path);
+    const mtime = file.stat ? file.stat.mtime : 0;
+    if (hit && hit.mtime === mtime) return hit.obj;
+    if (!hit || !hit.loading) {
+      const entry = { mtime: hit ? hit.mtime : -1, obj: hit ? hit.obj : null, loading: true };
+      this.blocks.set(file.path, entry);
+      Promise.resolve(this.app.vault.cachedRead(file)).then((text) => {
+        const obj = yamlBlock(text, name);
+        const changed = JSON.stringify(obj) !== JSON.stringify(entry.obj);
+        this.blocks.set(file.path, { mtime, obj, loading: false });
+        if (changed) this.app.workspace.trigger("roll-initiative:sheet-written", file.path);
+      }).catch(() => this.blocks.set(file.path, { mtime, obj: null, loading: false }));
+    }
+    return hit ? hit.obj : null;
+  }
+  /** Load the note's code block now (before the first read of a fight). */
+  async prime(file) {
+    const name = this.profile.sheetBlock;
+    if (!name || !file || this.provider(file)) return;
+    const mtime = file.stat ? file.stat.mtime : 0;
+    const hit = this.blocks.get(file.path);
+    if (hit && hit.mtime === mtime && !hit.loading) return;
+    try { this.blocks.set(file.path, { mtime, obj: yamlBlock(await this.app.vault.cachedRead(file), name), loading: false }); } catch (e) { /* properties then */ }
+  }
+  /** Where this note's numbers are read from: the code block if it has one, else its properties. */
+  source(file, fm) {
+    const b = this.block(file);
+    return b ? { obj: b, block: true } : { obj: fm || this.fm(file), block: false };
+  }
   isSheet(fm, file) {
+    if (file && this.provider(file, fm || {})) return true;
     if (!fm) return false;
     const type = String(fm.type || "").toLowerCase();
     const folder = this.playersFolder();
@@ -1192,77 +1291,128 @@ class GenericBridge {
     if (!(type === "player" || fm.player === true || inFolder)) return false;
     if (type && type !== "player" && fm.player !== true) return false;
     const p = this.profile;
-    return fm[p.hpProp] !== undefined || fm[p.hpCurrentProp] !== undefined || fm.hp !== undefined;
+    if (p.sheetBlock) return true; // its numbers are in the block (read once it's loaded)
+    return getPath(fm, p.hpProp) !== undefined || getPath(fm, p.hpCurrentProp) !== undefined || fm.hp !== undefined;
   }
-  fm(file) {
-    return ((this.app.metadataCache.getFileCache(file) || {}).frontmatter) || {};
+  maxOf(obj) { return statsFromGeneric(obj, this.profile).hp ?? 0; }
+  curOf(obj) {
+    const p = this.profile;
+    return splitPair(getPath(obj, p.hpCurrentProp)).cur ?? this.maxOf(obj);
   }
-  maxOf(fm) { return statsFromGeneric(fm, this.profile).hp ?? 0; }
+  condsOf(obj) {
+    const v = getPath(obj, this.profile.conditionsProp || "conditions");
+    return Array.isArray(v) ? v.map(String) : typeof v === "string" && v.trim() ? splitList(v) : [];
+  }
   read(file) {
     const fm = this.fm(file);
+    const pr = this.provider(file, fm);
+    if (pr) {
+      let d = {};
+      try { d = pr.read(file) || {}; } catch (e) { console.warn(`Roll for Initiative: ${pr.name || pr.id} couldn't read`, file.path, e); }
+      const conds = (d.conditions || []).map((x) => (typeof x === "string" ? x : x && x.name)).filter(Boolean);
+      return {
+        kind: "sheet", system: "generic", provider: pr.id, file, path: file.path, watch: [file.path, ...(d.watch || [])],
+        name: d.name || fm.name || file.basename,
+        hp: toInt(d.hp) ?? 0, maxHp: toInt(d.maxHp) ?? toInt(d.hp) ?? 0, temp: toInt(d.temp) || 0,
+        ac: toInt(d.ac), mod: toInt(d.mod ?? d.initiative), dex: toInt(d.dex),
+        level: toInt(d.level), cls: d.cls ? String(d.cls) : undefined, image: d.image,
+        conditions: conds.map((n) => ({ name: n })), dead: conds.includes("Dead"), dying: false,
+        deathSaves: { success: [], fail: [] },
+      };
+    }
     const p = this.profile;
-    const st = statsFromGeneric(fm, p);
+    const src = this.source(file, fm);
+    const st = statsFromGeneric(src.obj, p);
     const maxHp = st.hp ?? 0;
-    const hp = toInt(fm[p.hpCurrentProp]) ?? maxHp;
-    const conds = Array.isArray(fm.conditions) ? fm.conditions.map(String) : [];
+    const hp = this.curOf(src.obj);
+    const conds = this.condsOf(src.obj);
+    if (st.image === undefined) { const fst = statsFromGeneric(fm, p); if (fst.image) st.image = fst.image; }
     return {
-      kind: "sheet",
-      system: "generic",
-      file,
-      path: file.path,
-      watch: [file.path],
+      kind: "sheet", system: "generic", file, path: file.path, watch: [file.path],
       name: fm.character_name || fm.name || file.basename,
-      hp, maxHp, temp: 0,
-      ac: st.ac,
-      mod: st.mod, dex: st.dex,
-      level: toInt(fm.level), cls: fm.class ? String(fm.class) : undefined,
-      image: st.image,
-      conditions: conds.map((n) => ({ name: n })),
-      dead: conds.includes("Dead"),
-      dying: false,
+      hp, maxHp, temp: 0, ac: st.ac, mod: st.mod, dex: st.dex,
+      level: toInt(fm.level), cls: fm.class ? String(fm.class) : undefined, image: st.image,
+      conditions: conds.map((n) => ({ name: n })), dead: conds.includes("Dead"), dying: false,
       deathSaves: { success: [], fail: [] },
     };
   }
+  /** Change a note's numbers: in its code block, or its properties. */
   async write(file, mutate) {
     const p = this.profile;
-    await this.app.fileManager.processFrontMatter(file, (fm) => {
-      fm.conditions = Array.isArray(fm.conditions) ? fm.conditions : [];
-      mutate(fm, p);
-      const max = this.maxOf(fm);
-      fm.conditions = genericZeroConditions(toInt(fm[p.hpCurrentProp]) ?? max, p.zero, fm.conditions);
-    });
+    const pr = this.provider(file);
+    if (pr) return; // a sheet plugin's notes are changed through the plugin (below)
+    const apply = (obj) => {
+      mutate(obj, p);
+      const cur = this.curOf(obj);
+      const ck = p.conditionsProp || "conditions";
+      const list = genericZeroConditions(cur, p.zero, this.condsOf(obj));
+      const old = getPath(obj, ck);
+      if (list.length || old !== undefined) setPath(obj, ck, typeof old === "string" ? list.join(", ") : list);
+    };
+    if (p.sheetBlock && this.block(file)) {
+      await this.app.vault.process(file, (text) => {
+        const obj = yamlBlock(text, p.sheetBlock);
+        if (!obj) return text;
+        apply(obj);
+        this.blocks.set(file.path, { mtime: -1, obj, loading: false });
+        return replaceYamlBlock(text, p.sheetBlock, obj);
+      });
+    } else {
+      await this.app.fileManager.processFrontMatter(file, (fm) => apply(fm));
+    }
     this.app.workspace.trigger("roll-initiative:sheet-written", file.path);
   }
+  /** Health "24/30" stays "24/30"; a plain number stays a number. */
+  setCur(obj, value, max) {
+    const p = this.profile;
+    const old = getPath(obj, p.hpCurrentProp);
+    const top = max ?? this.maxOf(obj);
+    if (typeof old === "string" && /\//.test(old)) setPath(obj, p.hpCurrentProp, `${value}/${top}`);
+    else {
+      setPath(obj, p.hpCurrentProp, value);
+      if (max !== undefined && p.hpProp !== p.hpCurrentProp) setPath(obj, p.hpProp, max);
+    }
+  }
+  async viaProvider(file, what, ...args) {
+    const pr = this.provider(file);
+    if (!pr) return false;
+    if (typeof pr[what] === "function") { await pr[what](file, ...args); this.app.workspace.trigger("roll-initiative:sheet-written", file.path); return true; }
+    if ((what === "damage" || what === "heal") && typeof pr.setHp === "function") {
+      const d = pr.read(file) || {};
+      const cur = toInt(d.hp) ?? 0;
+      const max = toInt(d.maxHp);
+      const n = Math.abs(Number(args[0]) || 0);
+      await pr.setHp(file, what === "damage" ? Math.max(0, cur - n) : Math.min(max ?? Infinity, cur + n));
+      this.app.workspace.trigger("roll-initiative:sheet-written", file.path);
+      return true;
+    }
+    new Notice(`${pr.name || pr.id} doesn't let other plugins change ${file.basename}'s sheet: change it on the sheet.`);
+    return true;
+  }
   async damage(file, amount) {
+    if (await this.viaProvider(file, "damage", amount)) return {};
     let hp;
-    await this.write(file, (fm, p) => {
-      const max = this.maxOf(fm);
-      hp = Math.max(0, (toInt(fm[p.hpCurrentProp]) ?? max) - Math.abs(Number(amount) || 0));
-      fm[p.hpCurrentProp] = hp;
-    });
+    await this.write(file, (obj) => { hp = Math.max(0, this.curOf(obj) - Math.abs(Number(amount) || 0)); this.setCur(obj, hp); });
     return { hp };
   }
   async heal(file, amount) {
-    await this.write(file, (fm, p) => {
-      const max = this.maxOf(fm);
-      const cur = toInt(fm[p.hpCurrentProp]) ?? max;
-      fm[p.hpCurrentProp] = Math.min(max || Infinity, cur + Math.abs(Number(amount) || 0));
-    });
+    if (await this.viaProvider(file, "heal", amount)) return {};
+    await this.write(file, (obj) => { const max = this.maxOf(obj); this.setCur(obj, Math.min(max || Infinity, this.curOf(obj) + Math.abs(Number(amount) || 0))); });
     return {};
   }
   async setHp(file, value, max) {
-    await this.write(file, (fm, p) => {
-      if (max !== undefined && Number.isFinite(max)) fm[p.hpProp] = max;
-      fm[p.hpCurrentProp] = Math.max(0, Math.round(value));
-    });
+    if (await this.viaProvider(file, "setHp", Math.max(0, Math.round(value)), max)) return;
+    await this.write(file, (obj) => this.setCur(obj, Math.max(0, Math.round(value)), max !== undefined && Number.isFinite(max) ? max : undefined));
   }
   async setTemp() { /* no temp HP here */ }
   async deathSave() { /* no D&D death save pips */ }
   async addCondition(file, name) {
-    await this.write(file, (fm) => { if (!fm.conditions.includes(name)) fm.conditions.push(name); });
+    if (await this.viaProvider(file, "addCondition", name)) return;
+    await this.write(file, (obj, p) => { const l = this.condsOf(obj); if (!l.includes(name)) l.push(name); setPath(obj, p.conditionsProp || "conditions", l); });
   }
   async removeCondition(file, name) {
-    await this.write(file, (fm) => { fm.conditions = fm.conditions.filter((n) => n !== name); });
+    if (await this.viaProvider(file, "removeCondition", name)) return;
+    await this.write(file, (obj, p) => setPath(obj, p.conditionsProp || "conditions", this.condsOf(obj).filter((n) => n !== name)));
   }
   partyGroups() {
     const members = [];
@@ -1655,6 +1805,7 @@ class Session {
       if (file instanceof TFile) {
         const fm = (this.app.metadataCache.getFileCache(file) || {}).frontmatter;
         if (this.plugin.settings.syncPlayers && this.plugin.bridge.isSheet(fm, file)) {
+          if (this.plugin.bridge.prime) await this.plugin.bridge.prime(file);
           r = this.plugin.bridge.read(file);
           c.player = true;
         } else {
@@ -3064,6 +3215,11 @@ function watchSession(component, plugin, session, redraw) {
   component.registerEvent(plugin.app.workspace.on("roll-initiative:sheet-written", (path) => {
     if (session.watchedPaths().has(path)) schedule();
   }));
+  // a character sheet plugin registered (or left): look everyone up again
+  component.registerEvent(plugin.app.workspace.on("roll-initiative:providers-changed", async () => {
+    try { if (session.resolveAll) await session.resolveAll(); } catch (e) { /* drawn on the next change */ }
+    redraw();
+  }));
 }
 
 class BlockChild extends MarkdownRenderChild {
@@ -3109,7 +3265,7 @@ class InitiativeView extends ItemView {
         if (this.session) this.session.sourcePath = file.path;
       }
     }));
-    watchSession(this, this.plugin, { watchedPaths: () => (this.session ? this.session.watchedPaths() : new Set()), refreshSheets: () => this.session && this.session.refreshSheets() }, () => this.ui && this.ui.draw());
+    watchSession(this, this.plugin, { watchedPaths: () => (this.session ? this.session.watchedPaths() : new Set()), refreshSheets: () => this.session && this.session.refreshSheets(), resolveAll: async () => this.session && this.session.resolveAll() }, () => this.ui && this.ui.draw());
     await this.load();
   }
 
@@ -7049,6 +7205,27 @@ class InitiativeSettingTab extends PluginSettingTab {
     });
 
     new Setting(containerEl).setName("Player characters").setHeading();
+    const provs = (p.sheetProviders || []).map((x) => x.name || x.id);
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text: provs.length
+        ? `Connected character sheet plugins: ${provs.join(", ")}. Their characters are read (and changed) through the plugin.`
+        : "No character sheet plugin has connected. Sheet plugins can share their characters through Roll for Initiative's API (registerSheetProvider); until then, player characters are read from their notes as set below.",
+    });
+    new Setting(containerEl).setName("Sheet source").setDesc("Where player characters keep their numbers in their notes.").addDropdown((d) => {
+      for (const [id, src] of Object.entries(SHEET_SOURCES)) d.addOption(id, src.name);
+      d.addOption("block", "Another code block (name below)");
+      const cur = Object.entries(SHEET_SOURCES).find(([, src]) => src.sheetBlock === (gp.sheetBlock || ""));
+      d.setValue(cur ? cur[0] : "block").onChange(async (v) => {
+        if (v === "block") return save({ sheetBlock: gp.sheetBlock || "character" }, true);
+        const src = { ...SHEET_SOURCES[v] };
+        delete src.name;
+        if (v === "properties") Object.assign(src, { hpProp: GENERIC_DEFAULT.hpProp, hpCurrentProp: GENERIC_DEFAULT.hpCurrentProp, conditionsProp: "conditions" });
+        await save(src, true);
+      });
+    });
+    if (gp.sheetBlock) text("Code block", "The name after the ``` of the block that holds the character's numbers (YAML). Property names above can be paths into it: hp.value, stats.ac. A value like 24/30 is read as current / maximum.", "sheetBlock", "character");
+    text("Conditions property", gp.sheetBlock ? "Where the conditions list is in the block (conditions, conditions.value)." : "The note property with the conditions list.", "conditionsProp", "conditions");
     const folder = (name, desc, key, ph) => new Setting(containerEl).setName(name).setDesc(desc).addText((t) =>
       t.setPlaceholder(ph).setValue(p.settings[key] || "").onChange(async (v) => { p.settings[key] = v.trim(); p.resetCaches(); await p.saveSettings(); }));
     folder("Players folder", "Notes here are player characters (live-synced). Notes with type: player work anywhere.", "playersFolder", "Players");
@@ -7221,7 +7398,7 @@ class InitiativeSettingTab extends PluginSettingTab {
 // Plugin
 // ---------------------------------------------------------------------------
 
-const API_VERSION = "1.9.0";
+const API_VERSION = "1.11.0";
 const TEMPLATE = "```" + BLOCK + "\nname New encounter\nparty\n2x [[Goblin Warrior]]\n```\n";
 const ENCOUNTER_TEMPLATE = "```" + ENCOUNTER_BLOCK + "\n```\n";
 
@@ -7375,6 +7552,11 @@ class RollInitiativePlugin extends Plugin {
         return (await s.addFromText(String(line))) > 0;
       },
       setRoller: (roller) => this.setRoller(roller),
+      /** A character sheet plugin (any system but D&D / Cyberpunk RED) shares its characters:
+       *  { id, name, matches(file, frontmatter), read(file) => { hp, maxHp, ac?, mod?, conditions?, name?, image?, level?, watch? },
+       *    setHp?(file, value, max?), damage?(file, n), heal?(file, n), addCondition?(file, name), removeCondition?(file, name) }.
+       *  Returns a function that unregisters it. */
+      registerSheetProvider: (provider) => this.registerSheetProvider(provider),
       rollInitiative: async (t) => {
         const s = await this.findSession(target(t));
         if (!s) return false;
@@ -7390,6 +7572,19 @@ class RollInitiativePlugin extends Plugin {
         await s.endCombat();
         return true;
       },
+    };
+  }
+
+  registerSheetProvider(provider) {
+    if (!provider || typeof provider.matches !== "function" || typeof provider.read !== "function") throw new Error("Roll for Initiative: a sheet provider needs matches() and read()");
+    const pr = provider;
+    const id = String(pr.id || pr.name || "sheet");
+    if (!pr.id) { try { pr.id = id; } catch (e) { /* frozen: fine */ } }
+    this.sheetProviders = (this.sheetProviders || []).filter((x) => String(x.id || x.name || "sheet") !== id).concat(pr);
+    this.app.workspace.trigger("roll-initiative:providers-changed");
+    return () => {
+      this.sheetProviders = (this.sheetProviders || []).filter((x) => x !== pr);
+      this.app.workspace.trigger("roll-initiative:providers-changed");
     };
   }
 
@@ -8495,7 +8690,7 @@ module.exports._internals = {
   findBlock, concentrationDc, Session, SheetBridge, CreatureResolver, StatblockView, setAtlasCounter, spreadGroupHp, DamageTargetModal,
   parseEncounterCreature, parseEncounterSpec, isNpcNote, quoteLinks, serializeEncounterSpec, difficultyWord,
   atlasEncounterToSpec, matchSheet, imageBaseName, AtlasLink, FriendlyFireModal, AreaDamageModal, saveFrom, actionInfo,
-  GenericBridge, GENERIC_PRESETS, genericPreset, genericProfile, genericSystem, genericFormula, genericMod, statsFromGeneric, genericZeroConditions, cardLabel, dealCards,
+  GenericBridge, GENERIC_PRESETS, SHEET_SOURCES, yamlBlock, replaceYamlBlock, splitPair, getPath, genericPreset, genericProfile, genericSystem, genericFormula, genericMod, statsFromGeneric, genericZeroConditions, cardLabel, dealCards,
   SYSTEMS, CyberBridge, cpredHit, cpredWoundConditions, cpredDeathSave, statsFromCyberpunk, cpredInitMod,
   groupAlive, groupAreaHp, groupChunks, specAddText, folderPath, renderPlayerView, PlayerScreenChild, CombatWizardModal, DamageTargetModal, damageTargets, diceRollContext, conSaveFrom, concentrationCond, hpBand,
 };

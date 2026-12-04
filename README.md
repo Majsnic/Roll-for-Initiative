@@ -226,7 +226,10 @@ Settings → Roll for Initiative → **Game system** → *Other system*. Pick a 
 - **Armour that soaks damage:** the armour value comes off each hit.
 - **At 0 health:** a condition (Down, Dying, Incapacitated…) is added, and removed when health comes back.
 - **Conditions:** your own list; the first five are the quick buttons.
-- **Player characters** are notes with `type: player` (or in the players folder). Their health and conditions are written back to the note's properties.
+- **Player characters** are notes with `type: player` (or in the players folder). Their health and conditions are read from, and written back to:
+  - **a character sheet plugin** that connects through the API (`registerSheetProvider`, below): its characters are read and changed through the plugin itself;
+  - **a YAML code block** in the note, for sheet plugins that keep their numbers there. [TTRPG Sheet Kit](https://github.com/progressify/ttrpg-sheet-kit) works out of the box (Settings → *Sheet source*), and any other block can be named, with paths like `hp.value` and values like `24/30`;
+  - or **the note's properties**.
 - Encounter difficulty, concentration and D&D death saves are D&D-only and switched off here.
 
 ---
@@ -431,6 +434,24 @@ ri.setRoller(null); // back to the built-in dice
   - rolled HP: the *Roll monster HP* setting and the encounter card's *Roll for HP*.
 - **Batches:** rolling for everyone sends one `rollMany` call with every request. With *Group initiative* on, there's one request per creature type.
 - **Fallback:** if `rollMany` throws, returns the wrong number of values, returns non-numbers, or takes longer than 15 s, the built-in dice roll instead. Combat never gets stuck.
+
+### `ri.registerSheetProvider(provider)`: character sheets of other systems
+A character sheet plugin can share its characters with Roll for Initiative when the game system is *Other system*. Its characters then fight live: health and conditions are read from the plugin and changed through it.
+```js
+const off = ri.registerSheetProvider({
+  id: "my-sheets", name: "My Sheets",
+  matches: (file, frontmatter) => frontmatter?.sheet === "my-sheets",   // is this note one of yours?
+  read: (file) => ({ hp: 24, maxHp: 30, ac: 15, mod: 2, conditions: ["Prone"], name: "Kira", image: "kira.png" }),
+  setHp: async (file, value, max) => { /* save it on your sheet */ },
+  addCondition: async (file, name) => { /* … */ },
+  removeCondition: async (file, name) => { /* … */ },
+  // damage(file, n) / heal(file, n) are optional: without them, setHp is used
+});
+this.register(off); // unregister when your plugin unloads
+```
+- `matches` and `read` are required; `read` must answer straight away (no promise).
+- Without `setHp`, the plugin's characters are read-only: changes are made on the sheet.
+- When your data changes, `app.workspace.trigger("roll-initiative:sheet-written", file.path)` redraws the tracker. Extra files to watch can go in `read()`'s `watch: ["path"]`.
 
 ### `ri.applyRoll(roll)` → `Promise<boolean>`
 Opens **Who takes the damage / heal?** for a roll, even when the setting is off.
