@@ -81,6 +81,10 @@ const DEFAULT_SETTINGS = {
   atlasStartsRoll: true,
   atlasGroups: {}, // map path -> [{ id, tokens: [tokenId…], pair }] marked on the map
   atlasFollowTurn: true, // center the open Atlas map on whose turn it is
+  // …on whose turns: "heroes" (player characters only), "seen" (heroes and creatures the players can
+  // see), "all". The player window mirrors the GM's map, so panning to a hidden monster would show
+  // the players where it is.
+  atlasFollowWho: "heroes",
   atlasTracker: false, // also fill Atlas's own initiative tracker
   askFriendlyFire: true, // several fighters hit on the map at once, some on the caster's side: ask
   areaDamage: true, // a spell area appears on the map nobody rolls for (a hero's spell): ask who takes it
@@ -5676,6 +5680,17 @@ class AtlasLink {
     return `${session.sourcePath}#${session.enc.id}`;
   }
 
+  /** Pan the map to this turn? The player window shows the GM's map, so a pan to a monster the
+   *  players can't see would give its place away. "heroes": player characters' turns only;
+   *  "seen": also creatures the players can see; "all": every turn. */
+  followsTurnOf(view, session, cur, tokenIds) {
+    const who = this.plugin.settings.atlasFollowWho || "heroes";
+    if (who === "all") return true;
+    if (cur && (cur.player || session.disp(cur) === "pc")) return true;
+    if (who !== "seen") return false;
+    try { return this.tokensPlayersSee(view, tokenIds).size > 0; } catch (e) { return false; }
+  }
+
   /** Pan an open map to a token (keeps the zoom), the way Atlas's own
    *  "fit to token" moves the view. */
   centerOn(view, tokenId) {
@@ -6615,7 +6630,8 @@ class AtlasLink {
           this.lastTurn.set(view, turnKey);
           const all = tokensOf(cur);
           const standing = all.filter((id) => S().objects.tokens[id] && ((((S().objects.tokens[id] || {}).resources || {}).hp || {}).current ?? 1) > 0);
-          this.centerOn(view, standing.length ? standing : [curTok]);
+          const targets = standing.length ? standing : [curTok];
+          if (this.followsTurnOf(view, session, cur, targets)) this.centerOn(view, targets);
         }
         const i2 = S().initiative;
         if (useTracker && (!i2.isActive || i2.round !== enc.round || i2.currentIndex !== curIdx)) {
@@ -7355,7 +7371,20 @@ class InitiativeSettingTab extends PluginSettingTab {
     toggle("Mark whose turn it is", "A glowing ring around the token whose turn it is on the open Atlas map; on a group's turn, around every standing token of the group. It stays for the whole turn, and the tokens can still be selected and moved one by one.", "atlasTurnRing");
     toggle("Glow around the tokens on the players' window (experimental)", "While a fight runs, Atlas's player window shows a thin soft band of colour around every fighter's token: heroes blue, enemies red, allies green, NPCs yellow. Only on tokens the players can see (not hidden, not in fog or darkness); never on your own map.", "atlasFactionGlow");
     toggle("Turn ring on the players' window (experimental)", "When it's a hero's turn, the glowing ring shows around that hero's token on Atlas's player window too. It never shows on enemies, allies or NPCs, and only where the players can see the token.", "atlasPlayerRing");
-    toggle("Center the map on whose turn it is", "When the turn moves on, the open Atlas map pans to that creature's token, or to the middle of a group's tokens (the zoom stays as it is).", "atlasFollowTurn");
+    new Setting(containerEl)
+      .setName("Center the map on whose turn it is")
+      .setDesc("When the turn moves on, the open Atlas map pans to that creature's token, or to the middle of a group's tokens (the zoom stays as it is). The player window shows your map, so panning to a monster the players can't see would show them where it is: by default only heroes' turns move the map.")
+      .addDropdown((d) => {
+        d.addOption("off", "Never");
+        d.addOption("heroes", "Heroes' turns only");
+        d.addOption("seen", "Heroes, and creatures the players can see");
+        d.addOption("all", "Every turn (shows hidden creatures' places to the players)");
+        d.setValue(p.settings.atlasFollowTurn ? p.settings.atlasFollowWho || "heroes" : "off").onChange(async (v) => {
+          p.settings.atlasFollowTurn = v !== "off";
+          if (v !== "off") p.settings.atlasFollowWho = v;
+          await p.saveSettings();
+        });
+      });
     toggle("Atlas \"Start fight\" starts Roll for Initiative", "When Atlas adds an encounter to its initiative tracker (Start fight / Add to initiative), the same fight starts here: rolled, in the sidebar and the Roll Initiative note. A single token added mid-fight joins the running fight.", "atlasStartsRoll");
     new Setting(containerEl)
       .setName("Atlas folder")

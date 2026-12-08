@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The map no longer gives away hidden monsters.** The player window shows your Atlas map, so when the turn moved to a monster the players can't see, panning there showed them where it was. Now the map only pans on heroes' turns by default. Settings → Atlas VTT → *Center the map on whose turn it is*: Never / Heroes' turns only / Heroes, and creatures the players can see / Every turn.
+
 ## 1.11.1
 
 - Shorter plugin description, so it fits Obsidian's 250-character limit for the Community plugins list. Nothing else changed.
