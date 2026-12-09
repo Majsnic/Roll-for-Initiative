@@ -1226,6 +1226,9 @@ class CyberBridge {
     }
     return members.length ? [{ name: "Crew", members: members.sort() }] : [];
   }
+  /** D&D sheets have companion "Atlas" notes; other systems don't. */
+  sheetOfCompanion() { return null; }
+  atlasNoteOf() { return null; }
   monsterFolder() { return this.plugin.settings.monsterFolder || ""; }
 }
 
@@ -1425,6 +1428,9 @@ class GenericBridge {
     }
     return members.length ? [{ name: "Party", members: members.sort() }] : [];
   }
+  /** D&D sheets have companion "Atlas" notes; other systems don't. */
+  sheetOfCompanion() { return null; }
+  atlasNoteOf() { return null; }
   monsterFolder() { return this.plugin.settings.monsterFolder || ""; }
 }
 
@@ -5041,7 +5047,7 @@ class AtlasLink {
         const f = this.app.vault.getAbstractFileByPath(obsidian.normalizePath ? obsidian.normalizePath(p) : p);
         if (!(f instanceof TFile)) return null;
         // a character token links to the sheet's Atlas.md statblock: use the character note
-        return this.plugin.bridge.sheetOfCompanion(f) || f;
+        return (this.plugin.bridge.sheetOfCompanion && this.plugin.bridge.sheetOfCompanion(f)) || f;
       },
       isSheetFile: (f) => this.plugin.bridge.isSheet((mc.getFileCache(f) || {}).frontmatter, f),
       linkFor: (f) => mc.fileToLinktext(f, "", true),
@@ -5724,7 +5730,7 @@ class AtlasLink {
     let whoPath = null;
     if (src.statblockPath) {
       const f = this.app.vault.getAbstractFileByPath(obsidian.normalizePath ? obsidian.normalizePath(src.statblockPath) : src.statblockPath);
-      if (f instanceof TFile) whoPath = (this.plugin.bridge.sheetOfCompanion(f) || f).path;
+      if (f instanceof TFile) whoPath = ((this.plugin.bridge.sheetOfCompanion && this.plugin.bridge.sheetOfCompanion(f)) || f).path;
     }
     const action = src.abilityName || null;
     const kind = /\b(heal|healing|cure|léč)/i.test(action || "") ? "healing" : "damage";
@@ -6430,7 +6436,7 @@ class AtlasLink {
         tok = free.find((t) => {
           if (!t.statblockPath) return false;
           const f = this.app.vault.getAbstractFileByPath(obsidian.normalizePath ? obsidian.normalizePath(t.statblockPath) : t.statblockPath);
-          const main = f instanceof TFile ? this.plugin.bridge.sheetOfCompanion(f) : null;
+          const main = f instanceof TFile && this.plugin.bridge.sheetOfCompanion ? this.plugin.bridge.sheetOfCompanion(f) : null;
           return !!main && main.path === r.path;
         }) || free.find((t) => {
           const m = matchSheet(sheets.filter((s) => s.file.path === r.path), [t.name, imageBaseName(t.imagePath)]);
@@ -7427,7 +7433,7 @@ class InitiativeSettingTab extends PluginSettingTab {
 // Plugin
 // ---------------------------------------------------------------------------
 
-const API_VERSION = "1.11.2";
+const API_VERSION = "1.11.3";
 const TEMPLATE = "```" + BLOCK + "\nname New encounter\nparty\n2x [[Goblin Warrior]]\n```\n";
 const ENCOUNTER_TEMPLATE = "```" + ENCOUNTER_BLOCK + "\n```\n";
 
@@ -8010,7 +8016,7 @@ class RollInitiativePlugin extends Plugin {
   atlasCardOf(session, c) {
     const r = session.r(c);
     if (r.kind !== "sheet" || !this.app.plugins || !this.app.plugins.plugins[ATLAS_ID]) return null;
-    return this.bridge.atlasNoteOf(r.file);
+    return typeof this.bridge.atlasNoteOf === "function" ? this.bridge.atlasNoteOf(r.file) : null;
   }
   showStatblock(session, c) {
     const r = session.r(c);

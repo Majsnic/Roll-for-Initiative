@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.3
+
+- **Fixed: Atlas VTT with Cyberpunk RED or another game system.** Player characters' rows stopped drawing partway, and syncing with the Atlas map failed ("atlasNoteOf is not a function", "sheetOfCompanion is not a function"). Two lookups that only exist for D&D character sheets were also asked of the other systems' sheets. Reported in [issue #1](https://github.com/Majsnic/Roll-for-Initiative/issues/1) by Axenor-ale, thank you!
+
 ## 1.11.2
 
 - **The map no longer gives away hidden monsters.** The player window shows your Atlas map, so when the turn moved to a monster the players can't see, panning there showed them where it was. Now the map only pans on heroes' turns by default. Settings → Atlas VTT → *Center the map on whose turn it is*: Never / Heroes' turns only / Heroes, and creatures the players can see / Every turn.
