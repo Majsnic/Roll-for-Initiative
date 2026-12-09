@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.4
+
+- **Works with Combat+ for Atlas VTT 1.15.** Combat+'s new flourish at a caster's feet looked like a spell landing on the caster, so a Fireball or Fire Bolt could also hit (or ask about) whoever cast it. The flourish, condition auras and aiming previews are now ignored; only real hits count.
+- When Combat+ says who cast a spell, that's who the caster is.
+
 ## 1.11.3
 
 - **Fixed: Atlas VTT with Cyberpunk RED or another game system.** Player characters' rows stopped drawing partway, and syncing with the Atlas map failed ("atlasNoteOf is not a function", "sheetOfCompanion is not a function"). Two lookups that only exist for D&D character sheets were also asked of the other systems' sheets. Reported in [issue #1](https://github.com/Majsnic/Roll-for-Initiative/issues/1) by Axenor-ale, thank you!

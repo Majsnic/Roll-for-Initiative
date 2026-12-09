@@ -6116,6 +6116,9 @@ class AtlasLink {
       if (!e || typeof e !== "object" || this.cpSeen.has(e)) continue;
       this.cpSeen.add(e);
       if (!this.plugin.settings.areaDamage) continue;
+      // only looks, not hits: Combat+ 1.15's flourish at the caster's feet (an "on a creature" effect
+      // on the caster, named after the spell), condition auras, aiming previews and outlines
+      if (e.flourish || e.condition || e.outline || String(e.id || "").startsWith("preview")) continue;
       if (!(e.bolt || e.on) || (e.lasting && !e.on)) continue; // areas come through Atlas's own areas
       if (Number.isFinite(e.started) && Date.now() - e.started > 5000) continue;
       (this.cpPending || (this.cpPending = [])).push(e);
@@ -6140,6 +6143,11 @@ class AtlasLink {
   casterOf(view, session, effects, cur) {
     const toks = ((view && view.atlasStore.getState().objects) || {}).tokens || {};
     const by = (tid) => { try { return tid && toks[tid] ? this.combatantOfToken(view, session, tid) : null; } catch (e) { return null; } };
+    // Combat+ 1.15+ names the caster on some effects
+    for (const e of effects) {
+      const tid = e && (e.caster || e.rollBy);
+      if (typeof tid === "string") { const c = by(tid); if (c) return { c, tid }; }
+    }
     const first = Math.min(...effects.map((e) => (Number.isFinite(e.started) ? e.started : Date.now())));
     const n = this.cpCaster;
     if (n && first - n.at < 120000 && first >= n.at - 1000) { const c = by(n.id); if (c) return { c, tid: n.id }; }
@@ -7433,7 +7441,7 @@ class InitiativeSettingTab extends PluginSettingTab {
 // Plugin
 // ---------------------------------------------------------------------------
 
-const API_VERSION = "1.11.3";
+const API_VERSION = "1.11.4";
 const TEMPLATE = "```" + BLOCK + "\nname New encounter\nparty\n2x [[Goblin Warrior]]\n```\n";
 const ENCOUNTER_TEMPLATE = "```" + ENCOUNTER_BLOCK + "\n```\n";
 
