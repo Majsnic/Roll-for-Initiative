@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Damage and Heal on the map without a fight.** Select tokens on an Atlas map and the bar at the bottom has the amount box with **Damage** and **Heal** even when no initiative is running. It changes the tokens' HP; a hero's token changes their character sheet too (temp HP first, the sheet's own rules).
+- **A fight keeps the damage from before it.** Starting initiative from the map no longer heals the tokens: a hurt monster's token keeps its HP, a hurt group's pool loses what its tokens lost, and a hero's token that's lower than their sheet writes that to the sheet. Settings → Atlas VTT → *Keep the tokens' HP when a fight starts* (on by default).
+
 ## 1.11.4
 
 - **Works with Combat+ for Atlas VTT 1.15.** Combat+'s new flourish at a caster's feet looked like a spell landing on the caster, so a Fireball or Fire Bolt could also hit (or ask about) whoever cast it. The flourish, condition auras and aiming previews are now ignored; only real hits count.

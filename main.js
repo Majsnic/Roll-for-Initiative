@@ -85,6 +85,7 @@ const DEFAULT_SETTINGS = {
   // see), "all". The player window mirrors the GM's map, so panning to a hidden monster would show
   // the players where it is.
   atlasFollowWho: "heroes",
+  atlasKeepTokenHp: true, // a fight started from the map keeps HP the tokens lost before it
   atlasTracker: false, // also fill Atlas's own initiative tracker
   askFriendlyFire: true, // several fighters hit on the map at once, some on the caster's side: ask
   areaDamage: true, // a spell area appears on the map nobody rolls for (a hero's spell): ask who takes it
@@ -5854,6 +5855,60 @@ class AtlasLink {
     if (!same) return { kind: "mixed", text: `${ids.length} tokens selected`, inGroups };
     return { kind: "can", text: `${ids.length}× ${name} selected`, inGroups };
   }
+  /** The selected creature tokens (no fight needed). */
+  selectedTokenIds(view) {
+    const st = view.atlasStore.getState();
+    const toks = (st.objects && st.objects.tokens) || {};
+    return (st.selectedIds || []).filter((id) => toks[id] && toks[id].kind === "character");
+  }
+  /** The character sheet behind a token (a hero's), or null. */
+  sheetOfToken(tok) {
+    if (!tok || !tok.statblockPath || !this.plugin.settings.syncPlayers) return null;
+    const p = String(tok.statblockPath).replace(/^\/+/, "");
+    let f = this.app.vault.getAbstractFileByPath(p) || this.app.vault.getAbstractFileByPath(p.endsWith(".md") ? p : `${p}.md`);
+    if (!(f instanceof TFile)) return null;
+    const b = this.plugin.bridge;
+    const main = typeof b.sheetOfCompanion === "function" ? b.sheetOfCompanion(f) : null;
+    if (main instanceof TFile) return main;
+    const fm = ((this.app.metadataCache.getFileCache(f) || {}).frontmatter);
+    try { return b.isSheet(fm, f) ? f : null; } catch (e) { return null; }
+  }
+  /** Damage / Heal on the bar with no fight running: straight onto the selected tokens, and a hero's
+   *  onto their character sheet too (temp HP first, the sheet's own rules), so a later fight starts
+   *  from the right numbers. */
+  async hpOnTokens(view, ids, amount, heal) {
+    const n = Math.abs(Math.round(Number(amount) || 0));
+    if (!n || !ids.length) return;
+    const S = () => view.atlasStore.getState();
+    const done = [];
+    for (const id of ids) {
+      const tok = S().objects.tokens[id];
+      if (!tok) continue;
+      const res = tok.resources || {};
+      const hp = res.hp || {};
+      const sheet = this.sheetOfToken(tok);
+      let cur = Number.isFinite(hp.current) ? hp.current : undefined;
+      let max = Number.isFinite(hp.max) ? hp.max : undefined;
+      let temp = 0;
+      if (sheet) {
+        try {
+          const r = this.plugin.bridge.read(sheet);
+          if (Number.isFinite(r.hp)) cur = r.hp;
+          if (Number.isFinite(r.maxHp) && r.maxHp > 0) max = r.maxHp;
+          temp = Number(r.temp) || 0;
+        } catch (e) { /* the token's numbers then */ }
+      }
+      if (cur === undefined) continue; // a token without HP
+      const to = heal ? Math.min(max ?? Infinity, cur + n) : Math.max(0, cur - Math.max(0, n - temp));
+      if (sheet) {
+        try { if (heal) await this.plugin.bridge.heal(sheet, n); else await this.plugin.bridge.damage(sheet, n); }
+        catch (e) { console.warn("Roll for Initiative: sheet HP", e); }
+      }
+      if (to !== hp.current || (max !== undefined && max !== hp.max)) S().updateToken(id, { resources: { ...res, hp: { ...hp, current: to, max: max ?? hp.max ?? to } } });
+      done.push(`${tok.name || "token"} ${to}${max !== undefined ? `/${max}` : ""}`);
+    }
+    if (done.length) new Notice(`${heal ? "Healed" : "Damage"}: ${done.join(", ")}`);
+  }
   selectedCount(view) {
     const st = view.atlasStore.getState();
     const toks = (st.objects && st.objects.tokens) || {};
@@ -5968,7 +6023,9 @@ class AtlasLink {
       btn("Select group", "scan", () => { this.selectGroupOfSelected(view); });
       btn("Remove from group", "user-x", () => this.ungroupSelected(view));
     }
-    if (fighters.length) {
+    // no fight running: the selected tokens themselves (heroes' sheets too)
+    const loose = !running && !fighters.length ? this.selectedTokenIds(view) : [];
+    if (fighters.length || loose.length) {
       // physical dice: type what the table rolled
       const hp = bar.createDiv({ cls: "ri-atlas-selbar-hp" });
       if (info.kind !== "fight") hp.createSpan({ cls: "ri-atlas-selbar-sep" });
@@ -5978,7 +6035,8 @@ class AtlasLink {
         const v = Number(input.value);
         if (!Number.isFinite(v) || !v) { input.focus(); return; }
         input.value = "";
-        this.hpFromBar(view, v, heal).catch((err) => console.warn("Roll for Initiative: bar HP", err));
+        if (fighters.length) this.hpFromBar(view, v, heal).catch((err) => console.warn("Roll for Initiative: bar HP", err));
+        else this.hpOnTokens(view, loose, v, heal).catch((err) => console.warn("Roll for Initiative: token HP", err));
       };
       input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(e.shiftKey); } });
       const hbtn = (label, ic, cls, heal) => {
@@ -6486,6 +6544,23 @@ class AtlasLink {
     }
   }
 
+  /** At a token's first contact with the fight: keep the HP it already has instead of the fight's? */
+  adoptsTokenHp(session, c, s, hp) {
+    if (!this.plugin.settings.atlasKeepTokenHp && this.plugin.settings.atlasKeepTokenHp !== undefined) return false;
+    if (!Number.isFinite(hp.current) || s.hp === undefined || hp.current >= s.hp) return false;
+    if (session.isLive && session.isLive(c)) return true; // the sheet says more: the token was hurt before the fight
+    return Number.isFinite(hp.max) && hp.current < hp.max; // a monster's token that's hurt
+  }
+  /** Read the kept token HP into the fight (once the push that found it is done). */
+  adoptSoon(view) {
+    if (this.adoptTimer) return;
+    this.adoptTimer = setTimeout(async () => {
+      this.adoptTimer = null;
+      try { await this.pull(view); } catch (e) { console.warn("Roll for Initiative: token HP", e); }
+      this.adopting = null;
+    }, 50);
+  }
+
   push(view, session, ids) {
     const store = view.atlasStore;
     (this.liveFight || (this.liveFight = new Map())).set(view, session);
@@ -6505,7 +6580,15 @@ class AtlasLink {
         const hp = res.hp || {};
         // HP the GM just changed on the map and the plugin hasn't read yet: leave it be (it gets
         // taken over a moment later) - writing the tracker's number over it would undo the edit
-        const seenHp = this.pushed.get(id);
+        let seenHp = this.pushed.get(id);
+        // first time this token meets the fight: damage it took before the fight stays. A hurt
+        // monster token keeps its HP; a hero's token lower than the sheet writes that to the sheet.
+        if (!seenHp && this.adoptsTokenHp(session, c, s, hp)) {
+          seenHp = { hp: s.hp, max: hp.max };
+          this.pushed.set(id, seenHp);
+          (this.adopting || (this.adopting = new Set())).add(id);
+          this.adoptSoon(view);
+        }
         const mapEdited = !!seenHp && hp.current !== undefined && hp.current !== seenHp.hp;
         // HP just typed on the token of a hero whose sheet hasn't been read back yet: the token is right
         const hold = this.mapHold && this.mapHold.get(id);
@@ -6554,6 +6637,13 @@ class AtlasLink {
         if (!each || s.hp === undefined) continue;
         const toks = list.map((id) => S().objects.tokens[id]);
         if (toks.some((t) => !t)) continue;
+        // first time these tokens meet the fight: tokens hurt before it take that off the pool
+        if (list.every((id) => !this.pushed.has(id)) && toks.some((t) => { const h = (t.resources || {}).hp || {}; return Number.isFinite(h.current) && Number.isFinite(h.max) && h.current < h.max; })) {
+          list.forEach((id) => { this.pushed.set(id, { hp: each, max: each, group: c.name }); (this.adopting || (this.adopting = new Set())).add(id); });
+          this.adoptSoon(view);
+          this.editPending = true;
+          continue;
+        }
         // fewer tokens than members: the members off the map fall first, so
         // the tokens are the last ones standing
         const visible = Math.max(0, Math.min(each * list.length, s.hp));
@@ -6708,7 +6798,8 @@ class AtlasLink {
       const pool = session.stat(c).hp;
       if (delta && pool !== undefined) {
         const to = Math.max(0, Math.min(c.maxHp ?? Infinity, pool + delta));
-        if (to < pool) hits.push({ name: c.name, lost: pool - to });
+        const kept = this.adopting && list.some((id) => this.adopting.has(id)); // HP from before the fight, not a hit
+        if (to < pool && !kept) hits.push({ name: c.name, lost: pool - to });
         await session.setHpFromMap(c, to);
       }
     }
@@ -6720,7 +6811,7 @@ class AtlasLink {
       const hp = (tok.resources || {}).hp || {};
       if (hp.current !== undefined && hp.current !== last.hp) {
         const was = session.stat(c).hp;
-        if (was !== undefined && hp.current < was) hits.push({ name: c.name, lost: was - Math.max(0, hp.current) });
+        if (was !== undefined && hp.current < was && !(this.adopting && this.adopting.has(id))) hits.push({ name: c.name, lost: was - Math.max(0, hp.current) });
         last.hp = hp.current;
         // a hero's sheet is written now but read back a moment later: till then the tracker still
         // shows the old number, and that mustn't be written back over the token
@@ -7385,6 +7476,7 @@ class InitiativeSettingTab extends PluginSettingTab {
     toggle("Mark whose turn it is", "A glowing ring around the token whose turn it is on the open Atlas map; on a group's turn, around every standing token of the group. It stays for the whole turn, and the tokens can still be selected and moved one by one.", "atlasTurnRing");
     toggle("Glow around the tokens on the players' window (experimental)", "While a fight runs, Atlas's player window shows a thin soft band of colour around every fighter's token: heroes blue, enemies red, allies green, NPCs yellow. Only on tokens the players can see (not hidden, not in fog or darkness); never on your own map.", "atlasFactionGlow");
     toggle("Turn ring on the players' window (experimental)", "When it's a hero's turn, the glowing ring shows around that hero's token on Atlas's player window too. It never shows on enemies, allies or NPCs, and only where the players can see the token.", "atlasPlayerRing");
+    toggle("Keep the tokens' HP when a fight starts", "Tokens hurt before the fight start it hurt: a monster's token keeps its HP, and a hero's token lower than the character sheet writes that to the sheet. Off: everyone starts with the HP from their statblock or sheet.", "atlasKeepTokenHp");
     new Setting(containerEl)
       .setName("Center the map on whose turn it is")
       .setDesc("When the turn moves on, the open Atlas map pans to that creature's token, or to the middle of a group's tokens (the zoom stays as it is). The player window shows your map, so panning to a monster the players can't see would show them where it is: by default only heroes' turns move the map.")
