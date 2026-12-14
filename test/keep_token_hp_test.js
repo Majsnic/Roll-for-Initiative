@@ -85,3 +85,41 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
+// − / + on a hero's token outside a fight reaches their sheet
+(async () => {
+  const ob2 = require("obsidian");
+  const { AtlasLink: AL } = require("../main.js")._internals;
+  let p2 = 0, f2 = 0;
+  const ok2 = (c, m) => { if (c) p2++; else { f2++; console.log("FAIL", m); } };
+  const sheet = Object.assign(new ob2.TFile(), { path: "Party/Sigmar.md" });
+  let sheetHp = 58;
+  const writes = [];
+  const C = Object.create(AL.prototype);
+  C.app = { vault: { getAbstractFileByPath: (p) => (p === "Party/Sigmar (Atlas).md" ? Object.assign(new ob2.TFile(), { path: p }) : null) }, metadataCache: { getFileCache: () => ({}) } };
+  C.plugin = { settings: { atlasSync: true, syncPlayers: true }, bridge: {
+    sheetOfCompanion: (f) => (f.path === "Party/Sigmar (Atlas).md" ? sheet : null), isSheet: () => false,
+    read: () => ({ hp: sheetHp, maxHp: 58 }), setHp: async (f, v) => { writes.push([f.path, v]); sheetHp = v; },
+  } };
+  const toks = {
+    s: { kind: "character", name: "Sigmar", statblockPath: "Party/Sigmar (Atlas).md", resources: { hp: { current: 58, max: 58 } } },
+    w: { kind: "character", name: "Wolf", statblockPath: "Bestiary/Wolf.md", resources: { hp: { current: 11, max: 11 } } },
+  };
+  const v = { atlasStore: { getState: () => ({ objects: { tokens: toks } }) } };
+  await C.syncHeroTokens(v);
+  ok2(!writes.length, "first look writes nothing");
+  toks.s = { ...toks.s, resources: { hp: { current: 55, max: 58 } } };
+  toks.w = { ...toks.w, resources: { hp: { current: 6, max: 11 } } };
+  await C.syncHeroTokens(v);
+  ok2(writes.length === 1 && writes[0][1] === 55, "Sigmar's − reaches the sheet: " + JSON.stringify(writes));
+  toks.s = { ...toks.s, resources: { hp: { current: 55, max: 58 } } };
+  await C.syncHeroTokens(v);
+  ok2(writes.length === 1, "no change, no write");
+  // in a running fight the fight handles it
+  C.liveFight = new Map([[v, { isRunning: () => true }]]);
+  C.mapping = () => Object.assign(new Map([["Sigmar", "s"]]), { groups: new Map() });
+  toks.s = { ...toks.s, resources: { hp: { current: 50, max: 58 } } };
+  await C.syncHeroTokens(v);
+  ok2(writes.length === 1, "a fighter's token is left to the fight");
+  console.log(`hero tokens: ${p2} passed, ${f2} failed`);
+  if (f2) process.exit(1);
+})();

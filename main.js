@@ -5575,6 +5575,8 @@ class AtlasLink {
       }
       if (this.pullTimer) clearTimeout(this.pullTimer);
       this.pullTimer = setTimeout(() => this.pull(view), 200);
+      if (rec.heroTimer) clearTimeout(rec.heroTimer);
+      rec.heroTimer = setTimeout(() => this.syncHeroTokens(view).catch((err) => console.warn("Roll for Initiative: hero token HP", err)), 400);
     });
     this.views.set(view, rec);
   }
@@ -5855,6 +5857,35 @@ class AtlasLink {
     if (!same) return { kind: "mixed", text: `${ids.length} tokens selected`, inGroups };
     return { kind: "can", text: `${ids.length}× ${name} selected`, inGroups };
   }
+  /** HP changed on a hero's token outside a fight (Atlas's − / + on the HP bar, its card…): write it
+   *  to their character sheet, as Damage / Heal on our bar does. Otherwise the sheet keeps the old
+   *  number, and the next time the sheet's numbers reach the map (a fight starting, the sheet's own
+   *  Atlas sync) the token jumps back to it. Fighters of a running fight are left to the fight. */
+  async syncHeroTokens(view) {
+    if (!this.plugin.settings.atlasSync || !this.plugin.settings.syncPlayers || this.pushing) return;
+    const toks = ((view.atlasStore.getState().objects || {}).tokens) || {};
+    const seen = this.heroHp || (this.heroHp = new Map());
+    let inFight = null;
+    const session = this.liveFight && this.liveFight.get(view);
+    if (session && session.isRunning && session.isRunning()) {
+      try { const map = this.mapping(view, session); inFight = new Set([...map.values(), ...[...map.groups.values()].flat()]); } catch (e) { inFight = null; }
+    }
+    for (const [id, tok] of Object.entries(toks)) {
+      if (!tok || tok.kind !== "character" || !tok.statblockPath) continue;
+      const cur = (((tok.resources || {}).hp) || {}).current;
+      if (!Number.isFinite(cur)) continue;
+      const was = seen.get(id);
+      seen.set(id, cur);
+      if (was === undefined || was === cur) continue; // first look, or nothing changed
+      if (inFight && inFight.has(id)) continue; // the fight takes it (pull)
+      const sheet = this.sheetOfToken(tok);
+      if (!sheet) continue;
+      let r = null;
+      try { r = this.plugin.bridge.read(sheet); } catch (e) { r = null; }
+      if (!r || r.hp === cur) continue;
+      await this.plugin.bridge.setHp(sheet, cur);
+    }
+  }
   /** The selected creature tokens (no fight needed). */
   selectedTokenIds(view) {
     const st = view.atlasStore.getState();
@@ -5905,6 +5936,7 @@ class AtlasLink {
         catch (e) { console.warn("Roll for Initiative: sheet HP", e); }
       }
       if (to !== hp.current || (max !== undefined && max !== hp.max)) S().updateToken(id, { resources: { ...res, hp: { ...hp, current: to, max: max ?? hp.max ?? to } } });
+      (this.heroHp || (this.heroHp = new Map())).set(id, to); // already on the sheet
       done.push(`${tok.name || "token"} ${to}${max !== undefined ? `/${max}` : ""}`);
     }
     if (done.length) new Notice(`${heal ? "Healed" : "Damage"}: ${done.join(", ")}`);
@@ -6600,6 +6632,7 @@ class AtlasLink {
         if (mapEdited) this.editPending = true;
         else if (held) { /* wait for the sheet */ }
         else if (s.hp !== undefined && (hp.current !== s.hp || (s.maxHp !== undefined && hp.max !== s.maxHp))) {
+          if (Number.isFinite(hp.current) && s.hp > hp.current) console.info(`Roll for Initiative: ${c.name}'s token ${hp.current} → ${s.hp} (from the ${this.plugin.settings.syncPlayers && session.isLive && session.isLive(c) ? "character sheet" : "fight"})`);
           S().updateToken(id, { resources: { ...res, hp: { ...hp, current: s.hp, max: s.maxHp ?? hp.max ?? s.hp } } });
         }
         const want = new Set();
