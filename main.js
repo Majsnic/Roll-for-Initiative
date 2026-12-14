@@ -6699,6 +6699,7 @@ class AtlasLink {
           const tok = S().objects.tokens[id];
           const res = tok.resources || {};
           const hp = res.hp || {};
+          if (want && Number.isFinite(hp.current) && want[i] > hp.current) console.info(`Roll for Initiative: ${c.name} (group) token ${i + 1}: ${hp.current} → ${want[i]} (pool ${s.hp}, ${list.length} tokens of ${each} HP)`);
           if (want && (hp.current !== want[i] || hp.max !== each)) S().updateToken(id, { resources: { ...res, hp: { ...hp, current: want[i], max: each } } });
           const have = new Set(tok.conditions || []);
           if (typeof S().setTokensCondition === "function") {
