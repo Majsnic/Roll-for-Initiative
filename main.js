@@ -6599,6 +6599,9 @@ class AtlasLink {
     const map = this.mapping(view, session);
     if (!map.size && ![...map.groups.values()].some((l) => l.length)) return;
     this.pushing = true;
+    // what was pushed in an earlier fight doesn't count: a new fight meets its tokens afresh
+    const fk = this.fightKey(session);
+    const mine = (id) => { const r = this.pushed.get(id); return r && r.fight === fk ? r : undefined; };
     try {
       const S = () => store.getState();
       // HP + conditions
@@ -6612,11 +6615,11 @@ class AtlasLink {
         const hp = res.hp || {};
         // HP the GM just changed on the map and the plugin hasn't read yet: leave it be (it gets
         // taken over a moment later) - writing the tracker's number over it would undo the edit
-        let seenHp = this.pushed.get(id);
+        let seenHp = mine(id);
         // first time this token meets the fight: damage it took before the fight stays. A hurt
         // monster token keeps its HP; a hero's token lower than the sheet writes that to the sheet.
         if (!seenHp && this.adoptsTokenHp(session, c, s, hp)) {
-          seenHp = { hp: s.hp, max: hp.max };
+          seenHp = { hp: s.hp, max: hp.max, fight: fk };
           this.pushed.set(id, seenHp);
           (this.adopting || (this.adopting = new Set())).add(id);
           this.adoptSoon(view);
@@ -6656,6 +6659,7 @@ class AtlasLink {
         }
         const after = S().objects.tokens[id];
         this.pushed.set(id, {
+          fight: fk,
           hp: mapEdited ? seenHp.hp : ((after.resources || {}).hp || {}).current,
           max: mapEdited ? seenHp.max : ((after.resources || {}).hp || {}).max,
           conds: new Set(after.conditions || []),
@@ -6671,8 +6675,8 @@ class AtlasLink {
         const toks = list.map((id) => S().objects.tokens[id]);
         if (toks.some((t) => !t)) continue;
         // first time these tokens meet the fight: tokens hurt before it take that off the pool
-        if (list.every((id) => !this.pushed.has(id)) && toks.some((t) => { const h = (t.resources || {}).hp || {}; return Number.isFinite(h.current) && Number.isFinite(h.max) && h.current < h.max; })) {
-          list.forEach((id) => { this.pushed.set(id, { hp: each, max: each, group: c.name }); (this.adopting || (this.adopting = new Set())).add(id); });
+        if (list.every((id) => !mine(id)) && toks.some((t) => { const h = (t.resources || {}).hp || {}; return Number.isFinite(h.current) && Number.isFinite(h.max) && h.current < h.max; })) {
+          list.forEach((id) => { this.pushed.set(id, { hp: each, max: each, group: c.name, fight: fk }); (this.adopting || (this.adopting = new Set())).add(id); });
           this.adoptSoon(view);
           this.editPending = true;
           continue;
@@ -6681,7 +6685,7 @@ class AtlasLink {
         // the tokens are the last ones standing
         const visible = Math.max(0, Math.min(each * list.length, s.hp));
         // a token of this group edited on the map and not read yet: don't spread the pool over it
-        const mapEdited = list.some((tid, i) => { const seen = this.pushed.get(tid); const cur = (((toks[i].resources || {}).hp || {}).current); return !!seen && cur !== undefined && cur !== seen.hp; });
+        const mapEdited = list.some((tid, i) => { const seen = mine(tid); const cur = (((toks[i].resources || {}).hp || {}).current); return !!seen && cur !== undefined && cur !== seen.hp; });
         if (mapEdited) this.editPending = true;
         // the token the GM just hit (if any) is the one that takes the damage
         const focus = this.plugin.hitFocus && this.plugin.hitFocus.get(c.name);
@@ -6707,7 +6711,7 @@ class AtlasLink {
             for (const cid of have) if ([...ids.values()].includes(cid) && !wantConds.has(cid)) S().setTokensCondition([id], cid, false);
           }
           const after = S().objects.tokens[id];
-          this.pushed.set(id, { hp: want ? ((after.resources || {}).hp || {}).current : (this.pushed.get(id) || {}).hp, max: each, conds: new Set(after.conditions || []), group: c.name });
+          this.pushed.set(id, { hp: want ? ((after.resources || {}).hp || {}).current : (mine(id) || {}).hp, max: each, conds: new Set(after.conditions || []), group: c.name, fight: fk });
         });
       }
       // initiative order / turn / round
