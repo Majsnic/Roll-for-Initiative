@@ -6646,7 +6646,6 @@ class AtlasLink {
         if (mapEdited) this.editPending = true;
         else if (held) { /* wait for the sheet */ }
         else if (s.hp !== undefined && (hp.current !== s.hp || (s.maxHp !== undefined && hp.max !== s.maxHp))) {
-          if (Number.isFinite(hp.current) && s.hp > hp.current) console.info(`Roll for Initiative: ${c.name}'s token ${hp.current} → ${s.hp} (from the ${this.plugin.settings.syncPlayers && session.isLive && session.isLive(c) ? "character sheet" : "fight"})`);
           S().updateToken(id, { resources: { ...res, hp: { ...hp, current: s.hp, max: s.maxHp ?? hp.max ?? s.hp } } });
         }
         const want = new Set();
@@ -6714,7 +6713,6 @@ class AtlasLink {
           const tok = S().objects.tokens[id];
           const res = tok.resources || {};
           const hp = res.hp || {};
-          if (want && Number.isFinite(hp.current) && want[i] > hp.current) console.info(`Roll for Initiative: ${c.name} (group) token ${i + 1}: ${hp.current} → ${want[i]} (pool ${s.hp}, ${list.length} tokens of ${each} HP)`);
           if (want && (hp.current !== want[i] || hp.max !== each)) S().updateToken(id, { resources: { ...res, hp: { ...hp, current: want[i], max: each } } });
           const have = new Set(tok.conditions || []);
           if (typeof S().setTokensCondition === "function") {
@@ -7582,7 +7580,7 @@ class InitiativeSettingTab extends PluginSettingTab {
 // Plugin
 // ---------------------------------------------------------------------------
 
-const API_VERSION = "1.11.4";
+const API_VERSION = "1.12.0";
 const TEMPLATE = "```" + BLOCK + "\nname New encounter\nparty\n2x [[Goblin Warrior]]\n```\n";
 const ENCOUNTER_TEMPLATE = "```" + ENCOUNTER_BLOCK + "\n```\n";
 

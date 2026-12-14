@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.12.0
 
 - **Damage and Heal on the map without a fight.** Select tokens on an Atlas map and the bar at the bottom has the amount box with **Damage** and **Heal** even when no initiative is running. It changes the tokens' HP; a hero's token changes their character sheet too (temp HP first, the sheet's own rules).
 - **HP changed with Atlas's − / + on a hero's token sticks.** Outside a fight, that change now goes to the hero's character sheet too (as Damage / Heal on our bar already did), so the token no longer jumps back to the sheet's old number later.
