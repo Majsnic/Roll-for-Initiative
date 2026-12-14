@@ -2007,6 +2007,17 @@ class Session {
   /** pcValues: Map(player -> typed value, or null = roll it). Every roll
    *  goes out as ONE batch (dice hook), then the order is set in one go. */
   async rollInitiative(pcValues) {
+    // Read the block again first: while the players typed their rolls, the map may have written HP
+    // into it (tokens hurt before the fight), and this copy of the fight would roll over that.
+    if (this.sourcePath && this.app && this.app.vault && typeof this.loadFromFile === "function") {
+      const byName = pcValues ? new Map([...pcValues].map(([c, v]) => [c.name, v])) : null;
+      try {
+        if (await this.loadFromFile() && byName) {
+          pcValues = new Map();
+          for (const c of this.enc.combatants) if (byName.has(c.name)) pcValues.set(c, byName.get(c.name));
+        }
+      } catch (e) { /* roll what we have */ }
+    }
     const gp = this.plugin.gp;
     if (gp && gp.init !== "roll") {
       await this.orderOtherSystem(gp, pcValues);
